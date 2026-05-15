@@ -1,7 +1,7 @@
-# Fedora update workflow
+# Codex Linux RPM update workflow
 
 This fork can update the Linux helper binary from `@openai/codex`, rebuild the
-Linux desktop package, and install the resulting RPM.
+Codex Desktop Linux package, and install the resulting RPM.
 
 Check versions:
 

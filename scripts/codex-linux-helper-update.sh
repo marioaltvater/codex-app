@@ -112,7 +112,7 @@ build_rpm() {
   ensure_desktop_deps
   npm --prefix "$desktop_root" run test:linux >&2
   npm --prefix "$desktop_root" run package >&2
-  npm --prefix "$desktop_root" run make:linux:rpm:fedora >&2
+  npm --prefix "$desktop_root" run make:linux:rpm >&2
   local rpm_path
   rpm_path="$(find "$desktop_root/out/make/rpm" -type f -name '*.rpm' -printf '%p\n' | sort | tail -n 1)"
   test -n "$rpm_path"
