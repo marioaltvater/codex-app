@@ -5,7 +5,7 @@ description: Use when updating this codex-app Linux port from the latest upstrea
 
 # Update Codex
 
-Use this skill only from `/home/amwill/Applications/codex-app`.
+Use this skill only from `/home/mario/Repositories/External/codex-app`.
 
 ## Contract
 
@@ -38,7 +38,8 @@ Use this skill only from `/home/amwill/Applications/codex-app`.
     PR bundle edits over the current recovered bundle; keep this as a
     first-class assembler patch.
 - Install the rebuilt runtime to `~/.local/opt/codex-desktop/<version>-<build>` and repoint `~/.local/opt/codex-desktop/current`.
-- If the user asks to ship/release, commit, push `main`, tag `v<version>`, and wait for `.github/workflows/linux-release.yml` to publish assets.
+- If the user asks to ship/release, commit, push to `origin` (`marioaltvater/codex-app`), tag `v<version>`, and wait for `.github/workflows/linux-release.yml` to publish assets.
+- Do not use the old `am-will/codex-app` release-polling update path for Mario's installed desktop app. Routine installed-app updates now go through the local fork's Linux RPM/helper workflow in `.codex/skills/codex-linux-rpm-update`.
 
 ## Workflow
 
@@ -69,8 +70,8 @@ Use this skill only from `/home/amwill/Applications/codex-app`.
    - Validate desktop entries and refresh the desktop database.
    - Confirm `~/.local/share/applications/codex-desktop.desktop` and
      `~/.config/autostart/codex-desktop.desktop` launch through
-     `/usr/bin/env ELECTRON_OZONE_PLATFORM_HINT=x11 ... --ozone-platform=x11`.
-   - Confirm packaged Linux launchers keep that same X11 contract:
+     `/usr/bin/env ELECTRON_OZONE_PLATFORM_HINT=wayland ... --ozone-platform=wayland`.
+   - Confirm packaged Linux launchers keep that same Wayland contract:
      `desktop/assets/linux/codex-deb.desktop.ejs`,
      `desktop/assets/linux/codex-appimage.desktop`, and the RPM maker's
      `desktopTemplate` setting in `desktop/forge.config.ts`.
@@ -80,7 +81,7 @@ Use this skill only from `/home/amwill/Applications/codex-app`.
    - Read installed `resources/app.asar` package metadata and confirm version/build.
    - Search installed `app.asar` for preserved Linux patch markers.
    - After relaunch, inspect the live process and confirm the Codex command line
-     includes `--ozone-platform=x11`; this is required before judging pet drag
+     includes `--ozone-platform=wayland`; this is required before judging pet drag
      or z-order behavior.
 
 6. Release when requested:

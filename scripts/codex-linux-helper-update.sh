@@ -112,6 +112,7 @@ build_rpm() {
   ensure_desktop_deps
   npm --prefix "$desktop_root" run test:linux >&2
   npm --prefix "$desktop_root" run package >&2
+  npm --prefix "$desktop_root" run stage:codex-package -- --output "$desktop_root/out/Codex-linux-x64" --replace-output >&2
   npm --prefix "$desktop_root" run make:linux:rpm >&2
   local rpm_path
   rpm_path="$(find "$desktop_root/out/make/rpm" -type f -name '*.rpm' -printf '%p\n' | sort | tail -n 1)"
@@ -152,7 +153,7 @@ install_rpm() {
   done
 
   codex-sudo dnf5 install -y "$rpm_path"
-  nohup codex-desktop --ozone-platform=x11 >/tmp/codex-desktop-restart.log 2>&1 &
+  nohup env ELECTRON_OZONE_PLATFORM_HINT=wayland codex-desktop --ozone-platform=wayland >/tmp/codex-desktop-restart.log 2>&1 &
   for _ in $(seq 1 50); do
     if pgrep -f 'codex-desktop --ozone-platform|/usr/lib/codex-desktop/Codex' >/dev/null; then
       return 0

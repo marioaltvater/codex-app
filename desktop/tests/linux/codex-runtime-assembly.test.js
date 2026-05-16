@@ -117,6 +117,110 @@ describe('codex runtime assembly guards', () => {
     ]);
   });
 
+  test('assembled Linux runtime keeps Connections settings visible for remote host recovery', () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-settings-'));
+    const outputRoot = path.join(tempRoot, 'runtime');
+    const extractRoot = path.join(tempRoot, 'extract');
+    const asarModulePath = path.resolve(
+      __dirname,
+      '..',
+      '..',
+      'node_modules',
+      '@electron',
+      'asar',
+      'lib',
+      'asar.js',
+    );
+
+    const result = runAssemblySnippet(
+      `
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import asar from ${JSON.stringify(asarModulePath)};
+
+      const summary = await runtime.assembleCodexRuntime({ outputRoot: ${JSON.stringify(outputRoot)} });
+      asar.extractAll(path.join(${JSON.stringify(outputRoot)}, 'resources', 'app.asar'), ${JSON.stringify(extractRoot)});
+      const assetRoot = path.join(${JSON.stringify(extractRoot)}, 'webview', 'assets');
+      const settingsAsset = fs.readdirSync(assetRoot).find((entry) => /^settings-page-.*\\.js$/.test(entry));
+      if (!settingsAsset) {
+        throw new Error('Missing settings page asset');
+      }
+      const settingsSource = fs.readFileSync(path.join(assetRoot, settingsAsset), 'utf8');
+      const patchResult = summary.patchSummary.authWebview.login.results.find(
+        (entry) => entry.label === 'connections settings remain visible for remote host selection',
+      );
+      const patchedNeedle = ${JSON.stringify('case`connections`:return d===`electron`&&p;')};
+      const staleNeedle = ${JSON.stringify('case`connections`:return d===`electron`&&p&&!f;')};
+      process.stdout.write(JSON.stringify({
+        hasPatchedVisibility: settingsSource.includes(patchedNeedle),
+        hasRemoteHostHideGate: settingsSource.includes(staleNeedle),
+        patchResult,
+      }));
+      `,
+      tempRoot,
+    );
+
+    expect(result.status).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.hasPatchedVisibility).toBe(true);
+    expect(output.hasRemoteHostHideGate).toBe(false);
+    expect(output.patchResult).toMatchObject({
+      label: 'connections settings remain visible for remote host selection',
+      skipped: false,
+    });
+  });
+
+  test('assembled Linux runtime includes pure JavaScript runtime dependencies', () => {
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-deps-'));
+    const outputRoot = path.join(tempRoot, 'runtime');
+    const extractRoot = path.join(tempRoot, 'extract');
+    const asarModulePath = path.resolve(
+      __dirname,
+      '..',
+      '..',
+      'node_modules',
+      '@electron',
+      'asar',
+      'lib',
+      'asar.js',
+    );
+
+    const result = runAssemblySnippet(
+      `
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import asar from ${JSON.stringify(asarModulePath)};
+
+      const summary = await runtime.assembleCodexRuntime({ outputRoot: ${JSON.stringify(outputRoot)} });
+      asar.extractAll(path.join(${JSON.stringify(outputRoot)}, 'resources', 'app.asar'), ${JSON.stringify(extractRoot)});
+      process.stdout.write(JSON.stringify({
+        copiedPackages: summary.runtimeDependencySummary.copiedPackages,
+        hasTslibPackage: fs.existsSync(path.join(${JSON.stringify(extractRoot)}, 'node_modules', 'tslib', 'package.json')),
+        hasTslibEntrypoint: fs.existsSync(path.join(${JSON.stringify(extractRoot)}, 'node_modules', 'tslib', 'tslib.js')),
+        hasBetterSqlitePackage: fs.existsSync(path.join(${JSON.stringify(extractRoot)}, 'node_modules', 'better-sqlite3', 'package.json')),
+        hasBetterSqliteEntrypoint: fs.existsSync(path.join(${JSON.stringify(extractRoot)}, 'node_modules', 'better-sqlite3', 'lib', 'index.js')),
+        hasBindingsPackage: fs.existsSync(path.join(${JSON.stringify(extractRoot)}, 'node_modules', 'bindings', 'package.json')),
+        hasNodePtyPackage: fs.existsSync(path.join(${JSON.stringify(extractRoot)}, 'node_modules', 'node-pty', 'package.json')),
+      }));
+      `,
+      tempRoot,
+    );
+
+    expect(result.status).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output).toMatchObject({
+      hasTslibPackage: true,
+      hasTslibEntrypoint: true,
+      hasBetterSqlitePackage: true,
+      hasBetterSqliteEntrypoint: true,
+      hasBindingsPackage: true,
+      hasNodePtyPackage: true,
+    });
+    expect(output.copiedPackages).toEqual(
+      expect.arrayContaining(['tslib', 'better-sqlite3', 'bindings', 'node-pty']),
+    );
+  });
+
   test('hydrates lfs pointer files before copying required runtime helpers', () => {
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-lfs-'));
     const filePath = path.join(tempRoot, 'codex');

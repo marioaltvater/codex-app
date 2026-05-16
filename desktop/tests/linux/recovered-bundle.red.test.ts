@@ -288,6 +288,11 @@ describe('Recovered Codex bundle RED contract', () => {
     expect(assembleScript).toContain("'node-pty'");
     expect(assembleScript).toContain("'pty.node'");
     expect(assembleScript).toContain("'node-pty.node'");
+    expect(assembleScript).toContain('normalizeRuntimeDependencies(extractedAppRoot)');
+    expect(assembleScript).toContain('collectRuntimeDependencyPackages');
+    expect(assembleScript).toContain("'tslib'");
+    expect(assembleScript).toContain("'better-sqlite3'");
+    expect(assembleScript).toContain("'node-pty'");
     expect(assembleScript).toContain(
       'Could not locate rebuilt Linux native modules under any candidate root',
     );
@@ -579,5 +584,10 @@ describe('Recovered Codex bundle RED contract', () => {
       "codexShellRoot: path.resolve(desktopRoot, '..', 'codex', 'app'),",
     );
     expect(stagingScript).toContain('buildCodexLinuxRuntime({');
+    expect(stagingScript).toContain('--replace-output');
+
+    const forgeConfig = readDesktopFile('forge.config.ts');
+    expect(forgeConfig).toContain("license: 'LicenseRef-Proprietary'");
+    expect(forgeConfig).toContain("name: 'codex-desktop'");
   });
 });

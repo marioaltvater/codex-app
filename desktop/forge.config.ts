@@ -136,6 +136,8 @@ const config: ForgeConfig = {
           categories: ['Development'],
           desktopTemplate: linuxRpmDesktopTemplate,
           icon: linuxPackagerIcon,
+          license: 'LicenseRef-Proprietary',
+          name: 'codex-desktop',
         },
       } as ConstructorParameters<typeof MakerRpm>[0],
       ['linux'],

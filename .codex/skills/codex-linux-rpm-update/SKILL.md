@@ -8,11 +8,15 @@ metadata:
 # Codex Linux RPM Update
 
 Use this skill for Mario's Codex Desktop Linux RPM packaging lane in this repo.
+The active checkout is `/home/mario/Repositories/External/codex-app`, with
+Mario's personal fork `marioaltvater/codex-app` as `origin` and
+`am-will/codex-app` as `upstream`.
 
 ## Contract
 
 - Keep the source-of-truth updater in `scripts/codex-linux-helper-update.sh`.
 - Use the bundled wrapper `scripts/update.sh` from this skill, or call the source script directly.
+- The installed daily automation should call `/home/mario/.local/bin/codex-desktop-update-now`, which delegates back to this repo-local updater. Do not restore the older GitHub-release RPM polling flow.
 - Update only the bundled Linux helper from `@openai/codex` unless the user explicitly asks to refresh the Electron desktop payload.
 - Do not install, close, or restart Codex Desktop during check or prepare.
 - Do not use sudo during check or prepare.
@@ -29,6 +33,14 @@ rtk ./.codex/skills/codex-linux-rpm-update/scripts/update.sh prepare
 rtk ./.codex/skills/codex-linux-rpm-update/scripts/update.sh install <rpm_path>
 ```
 
+Stable global wrapper used by the automation:
+
+```bash
+rtk /home/mario/.local/bin/codex-desktop-update-now --check
+rtk /home/mario/.local/bin/codex-desktop-update-now --prepare
+rtk /home/mario/.local/bin/codex-desktop-update-now
+```
+
 `check` prints `latest`, `local`, `installed`, and `update_available`.
 
 `prepare` hydrates the target helper, updates pins, runs Linux tests, packages the app, builds the Linux RPM, and verifies that the RPM embeds the expected helper version. It should end with `rpm=<path>` and `codex-cli <version>`.
@@ -41,7 +53,7 @@ rtk ./.codex/skills/codex-linux-rpm-update/scripts/update.sh install <rpm_path>
 2. If `update_available=false`, report that no update is needed.
 3. If `update_available=true`, run `prepare`.
 4. Report the version delta, test/build result, verified RPM path, and exact install command.
-5. Ask for confirmation before running `install`.
+5. Ask for confirmation before running `install`. If Codex's native choice UI is available, use it for the confirmation; otherwise ask in chat.
 6. After install, verify:
 
 ```bash

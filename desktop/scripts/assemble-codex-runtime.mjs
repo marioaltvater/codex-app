@@ -582,6 +582,12 @@ const remoteChatGptLoginPatchAlternatives = [
       'let{authUrl:n,completion:r}=await _(`login-with-chatgpt-for-host`,{abortController:t,hostId:e,useStreamlinedLogin:v}),i=ge({authUrl:n,useStreamlinedLogin:v});D.dispatchMessage(`open-in-browser`,{url:i,useExternalBrowser:!0});let a=await r;',
   },
 ];
+const settingsConnectionsVisibilityPatchAlternatives = [
+  {
+    target: 'case`connections`:return d===`electron`&&p&&!f;',
+    replacement: 'case`connections`:return d===`electron`&&p;',
+  },
+];
 const pluginsPageAppConnectPatchAlternatives = [
   {
     target: 'function qo(e){s.dispatchMessage(`open-in-browser`,{url:e})}',
@@ -1599,6 +1605,7 @@ function patchCodexAuthWebviewBundles(extractedAppRoot) {
   const indexBundlePath = findExtractedWebviewAsset(extractedAppRoot, 'index-');
   const loginRouteBundlePath =
     findOptionalExtractedWebviewAsset(extractedAppRoot, 'login-route-') ?? indexBundlePath;
+  const settingsPagePath = findExtractedWebviewAsset(extractedAppRoot, 'settings-page-');
   const remoteConnectionsPath = findExtractedWebviewAsset(
     extractedAppRoot,
     'remote-connections-settings-',
@@ -1667,6 +1674,13 @@ function patchCodexAuthWebviewBundles(extractedAppRoot) {
           label: 'composer shows goals slash command',
           alternatives: composerGoalsSlashCommandPatchAlternatives,
           marker: composerGoalsSlashCommandPatchMarker,
+        },
+        ]),
+      ).concat(
+        applyPatchesToFile(settingsPagePath, [
+        {
+          label: 'connections settings remain visible for remote host selection',
+          alternatives: settingsConnectionsVisibilityPatchAlternatives,
         },
         ]),
       ),
@@ -1962,6 +1976,75 @@ export function normalizeNativeModules(extractedAppRoot, options = {}) {
   };
 }
 
+export function collectRuntimeDependencyPackages(packageNames, options = {}) {
+  const sourceNodeModulesRoot = path.resolve(
+    options.sourceNodeModulesRoot ?? currentLinuxNodeModulesRoot,
+  );
+  const pendingPackages = [...packageNames];
+  const copiedPackages = [];
+  const seenPackages = new Set();
+
+  for (let index = 0; index < pendingPackages.length; index += 1) {
+    const packageName = pendingPackages[index];
+    if (seenPackages.has(packageName)) {
+      continue;
+    }
+    seenPackages.add(packageName);
+
+    const packageJsonPath = path.join(sourceNodeModulesRoot, packageName, 'package.json');
+    if (!fs.existsSync(packageJsonPath)) {
+      throw new Error(`Required runtime dependency is missing: ${packageJsonPath}`);
+    }
+
+    copiedPackages.push(packageName);
+
+    const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
+    for (const dependencyName of Object.keys(packageJson.dependencies ?? {})) {
+      if (!seenPackages.has(dependencyName)) {
+        pendingPackages.push(dependencyName);
+      }
+    }
+  }
+
+  return {
+    sourceNodeModulesRoot,
+    copiedPackages,
+  };
+}
+
+export function normalizeRuntimeDependencies(extractedAppRoot, options = {}) {
+  const sourceNodeModulesRoot = path.resolve(
+    options.sourceNodeModulesRoot ?? currentLinuxNodeModulesRoot,
+  );
+  const requiredPackages =
+    options.requiredPackages ?? collectRuntimeDependencyPackages(
+      ['tslib', 'better-sqlite3', 'node-pty'],
+      { sourceNodeModulesRoot },
+    ).copiedPackages;
+  const copiedPackages = [];
+
+  for (const packageName of requiredPackages) {
+    const fromPath = path.join(sourceNodeModulesRoot, packageName);
+    if (!fs.existsSync(fromPath)) {
+      throw new Error(`Required runtime dependency is missing: ${fromPath}`);
+    }
+
+    const destinationPath = path.join(extractedAppRoot, 'node_modules', packageName);
+    fs.rmSync(destinationPath, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
+    fs.cpSync(fromPath, destinationPath, {
+      recursive: true,
+      preserveTimestamps: true,
+    });
+    copiedPackages.push(packageName);
+  }
+
+  return {
+    sourceNodeModulesRoot,
+    copiedPackages,
+  };
+}
+
 export async function assembleCodexRuntime({ outputRoot }) {
   assertExists(recoveredExtractedAppRoot, 'Recovered extracted app root');
   assertExists(codexResourcesRoot, 'Codex resources root');
@@ -1978,6 +2061,7 @@ export async function assembleCodexRuntime({ outputRoot }) {
   });
   const patchSummary = patchExtractedCodexApp(extractedAppRoot);
   const nativeModuleSummary = normalizeNativeModules(extractedAppRoot);
+  const runtimeDependencySummary = normalizeRuntimeDependencies(extractedAppRoot);
   await asar.createPackageWithOptions(extractedAppRoot, path.join(resourcesRoot, 'app.asar'), {
     unpack: '*.node',
   });
@@ -2010,6 +2094,7 @@ export async function assembleCodexRuntime({ outputRoot }) {
     resourcesRoot,
     patchSummary,
     nativeModuleSummary,
+    runtimeDependencySummary,
     copiedFiles,
   };
 
