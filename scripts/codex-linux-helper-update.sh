@@ -56,11 +56,38 @@ local_helper_version() {
 }
 
 installed_helper_version() {
-  if [[ -x /usr/lib/codex-desktop/resources/codex ]]; then
-    /usr/lib/codex-desktop/resources/codex --version | awk '{print $2}'
-  else
-    echo "missing"
+  local candidates=(
+    /usr/lib/codex-desktop/resources/codex
+    "$HOME/.local/opt/codex-desktop/current/resources/codex"
+  )
+
+  local candidate
+  for candidate in "${candidates[@]}"; do
+    if [[ -x "$candidate" ]]; then
+      "$candidate" --version | awk '{print $2}'
+      return
+    fi
+  done
+
+  if command -v codex >/dev/null 2>&1; then
+    codex --version | awk '{print $2}'
+    return
   fi
+
+  if command -v codex-desktop >/dev/null 2>&1; then
+    local desktop_path desktop_dir bundled_helper
+    desktop_path="$(command -v codex-desktop)"
+    desktop_dir="$(cd "$(dirname "$desktop_path")" && pwd -P)"
+    bundled_helper="$desktop_dir/../opt/codex-desktop/current/resources/codex"
+    if [[ -x "$bundled_helper" ]]; then
+      "$bundled_helper" --version | awk '{print $2}'
+      return
+    fi
+  else
+    :
+  fi
+
+  echo "missing"
 }
 
 semver_gt() {
