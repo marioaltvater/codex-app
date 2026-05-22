@@ -27,6 +27,8 @@ contract_test_path="$desktop_root/tests/linux/codex-package.red.test.ts"
 helper_path="$desktop_root/resources/bin/linux-x64/codex"
 rg_path="$desktop_root/resources/bin/linux-x64/rg"
 
+umask 022
+
 mode="${1:-}"
 shift || true
 
@@ -110,6 +112,16 @@ patch_version_pins() {
   perl -0pi -e "s/\@openai\\/codex\@\\K\\d+\\.\\d+\\.\\d+/$version/g" "$workflow_path" "$contract_test_path"
 }
 
+reject_dotslash_launcher() {
+  local label="$1"
+  local binary_path="$2"
+
+  if LC_ALL=C head -c 256 "$binary_path" | grep -aq 'dotslash'; then
+    echo "$label resolved to a dotslash launcher, not a native Linux binary: $binary_path" >&2
+    exit 1
+  fi
+}
+
 hydrate_helper() {
   local version="$1"
   local package_root
@@ -118,10 +130,14 @@ hydrate_helper() {
   npm install --prefix "$package_root" "@openai/codex@$version" >/tmp/codex-cli-package-install.log
 
   local codex_binary rg_binary
-  codex_binary="$(find "$package_root/node_modules" -path '*/vendor/*/codex/codex' -type f | head -n 1)"
-  rg_binary="$(find "$package_root/node_modules" -path '*/vendor/*/path/rg' -type f | head -n 1)"
+  codex_binary="$(find "$package_root/node_modules" \( -path '*/vendor/*/bin/codex' -o -path '*/vendor/*/codex/codex' \) -type f | head -n 1)"
+  rg_binary="$(find "$package_root/node_modules" \( -path '*/vendor/*/codex-path/rg' -o -path '*/vendor/*/path/rg' \) -type f | head -n 1)"
   test -n "$codex_binary"
   test -n "$rg_binary"
+  reject_dotslash_launcher "codex helper" "$codex_binary"
+  reject_dotslash_launcher "rg helper" "$rg_binary"
+  "$codex_binary" --version >/dev/null
+  "$rg_binary" --version >/dev/null
 
   install -m 0755 "$codex_binary" "$helper_path"
   install -m 0755 "$rg_binary" "$rg_path"
@@ -134,12 +150,22 @@ ensure_desktop_deps() {
   fi
 }
 
+normalize_packaged_app_permissions() {
+  local app_root="$1"
+  test -d "$app_root"
+
+  find "$app_root" -type d -exec chmod 0755 {} +
+  find "$app_root" -type f -perm /0100 -exec chmod 0755 {} +
+  find "$app_root" -type f ! -perm /0100 -exec chmod 0644 {} +
+}
+
 build_rpm() {
   local version="$1"
   ensure_desktop_deps
   npm --prefix "$desktop_root" run test:linux >&2
   npm --prefix "$desktop_root" run package >&2
   npm --prefix "$desktop_root" run stage:codex-package -- --output "$desktop_root/out/Codex-linux-x64" --replace-output >&2
+  normalize_packaged_app_permissions "$desktop_root/out/Codex-linux-x64"
   npm --prefix "$desktop_root" run make:linux:rpm >&2
   local rpm_path
   rpm_path="$(find "$desktop_root/out/make/rpm" -type f -name '*.rpm' -printf '%p\n' | sort | tail -n 1)"
@@ -151,14 +177,20 @@ build_rpm() {
 verify_rpm_helper() {
   local rpm_path="$1"
   local expected_version="$2"
-  local tmp actual_version
+  local tmp actual_version rg_version
   tmp="$(mktemp -d /tmp/codex-rpm-verify.XXXXXX)"
   (
     cd "$tmp"
-    rpm2cpio "$rpm_path" | cpio -id --quiet ./usr/lib/codex-desktop/resources/codex
+    rpm2cpio "$rpm_path" | cpio -id --quiet ./usr/lib/codex-desktop/resources/codex ./usr/lib/codex-desktop/resources/rg
     actual_version="$(./usr/lib/codex-desktop/resources/codex --version | awk '{print $2}')"
     if [[ "$actual_version" != "$expected_version" ]]; then
       echo "RPM helper version mismatch: expected $expected_version, found $actual_version" >&2
+      exit 1
+    fi
+    reject_dotslash_launcher "RPM rg helper" ./usr/lib/codex-desktop/resources/rg
+    rg_version="$(./usr/lib/codex-desktop/resources/rg --version | head -n 1)"
+    if [[ "$rg_version" != ripgrep\ * ]]; then
+      echo "RPM rg helper did not report a ripgrep version: $rg_version" >&2
       exit 1
     fi
   )
@@ -171,6 +203,18 @@ install_rpm() {
   rpm -qip "$rpm_path" >/dev/null
   command -v codex-sudo >/dev/null
 
+  local package_name rpm_evr_arch installed_evr_arch dnf_action
+  package_name="$(rpm -qp --queryformat '%{NAME}' "$rpm_path")"
+  rpm_evr_arch="$(rpm -qp --queryformat '%{VERSION}-%{RELEASE}.%{ARCH}' "$rpm_path")"
+  installed_evr_arch=""
+  if rpm -q "$package_name" >/dev/null 2>&1; then
+    installed_evr_arch="$(rpm -q --queryformat '%{VERSION}-%{RELEASE}.%{ARCH}' "$package_name")"
+  fi
+  dnf_action="install"
+  if [[ "$installed_evr_arch" == "$rpm_evr_arch" ]]; then
+    dnf_action="reinstall"
+  fi
+
   pkill -TERM -f 'codex-desktop --ozone-platform|/usr/lib/codex-desktop/Codex' || true
   for _ in $(seq 1 50); do
     if ! pgrep -f 'codex-desktop --ozone-platform|/usr/lib/codex-desktop/Codex' >/dev/null; then
@@ -179,7 +223,7 @@ install_rpm() {
     sleep 0.1
   done
 
-  codex-sudo dnf5 install -y "$rpm_path"
+  codex-sudo dnf5 "$dnf_action" -y "$rpm_path"
   nohup env ELECTRON_OZONE_PLATFORM_HINT=wayland codex-desktop --ozone-platform=wayland >/tmp/codex-desktop-restart.log 2>&1 &
   for _ in $(seq 1 50); do
     if pgrep -f 'codex-desktop --ozone-platform|/usr/lib/codex-desktop/Codex' >/dev/null; then
@@ -207,7 +251,7 @@ case "$mode" in
     fi
     ;;
   prepare)
-    require_cmd npm node perl find install rpm2cpio cpio
+    require_cmd npm node perl find install rpm2cpio cpio head grep
     version="${1:-$(latest_version)}"
     echo "Preparing @openai/codex@$version"
     hydrate_helper "$version"

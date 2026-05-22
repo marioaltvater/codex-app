@@ -151,20 +151,37 @@ describe('Codex package staging RED contract', () => {
     expect(fs.existsSync(path.join(desktopRoot, '..', 'codex', 'app', 'resources', 'rg'))).toBe(true);
   });
 
+  test('bundled linux x64 rg helper is a native executable, not a dotslash launcher', () => {
+    const rgPath = path.join(desktopRoot, 'resources', 'bin', 'linux-x64', 'rg');
+    const rgBytes = fs.readFileSync(rgPath);
+    const executableBits = fs.statSync(rgPath).mode & 0o111;
+
+    expect(executableBits).not.toBe(0);
+    expect(rgBytes.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))).toBe(true);
+    expect(rgBytes.subarray(0, 256).toString('utf8')).not.toContain('dotslash');
+  });
+
   test('linux release workflow hydrates helpers and writes concrete release note filenames', () => {
     const workflowSource = readDesktopFile('../.github/workflows/linux-release.yml');
+    const helperUpdateSource = readDesktopFile('../scripts/codex-linux-helper-update.sh');
 
     expect(workflowSource).not.toContain('lfs: true');
     expect(workflowSource).toContain('Hydrate Linux codex helpers');
-    expect(workflowSource).toContain('@openai/codex@0.130.0');
+    expect(workflowSource).toContain('@openai/codex@0.133.0');
+    expect(workflowSource).toContain('codex-path/rg');
+    expect(workflowSource).not.toContain("-path '*/bin/rg'");
+    expect(workflowSource).toContain("grep -aq 'dotslash'");
     expect(workflowSource).toContain('Verify Linux codex helpers');
     expect(workflowSource).toContain('desktop/resources/bin/linux-x64/codex');
     expect(workflowSource).toContain('desktop/resources/bin/linux-x64/rg');
+    expect(workflowSource).toContain('file desktop/resources/bin/linux-x64/rg | grep -q ELF');
     expect(workflowSource).toContain('desktop/resources/bin/linux-x64/codex --version');
     expect(workflowSource).toContain('desktop/resources/bin/linux-x64/rg --version');
+    expect(workflowSource).toContain('umask 022');
+    expect(workflowSource).toContain('find out/Codex-linux-x64 -type d -exec chmod 0755 {} +');
     expect(workflowSource).toContain('build-linux-arm64-deb');
     expect(workflowSource).toContain('runs-on: ubuntu-22.04-arm');
-    expect(workflowSource).toContain('--os=linux --cpu=arm64 @openai/codex@0.130.0');
+    expect(workflowSource).toContain('--os=linux --cpu=arm64 @openai/codex@0.133.0');
     expect(workflowSource).toContain('desktop/resources/bin/linux-arm64/codex');
     expect(workflowSource).toContain('desktop/resources/bin/linux-arm64/rg');
     expect(workflowSource).toContain('desktop/resources/bin/linux-arm64/git');
@@ -191,6 +208,13 @@ describe('Codex package staging RED contract', () => {
     expect(workflowSource).toContain('- ${CURRENT_DEB_NAME}');
     expect(workflowSource).toContain('- ${CURRENT_RPM_NAME}');
     expect(workflowSource).not.toContain('<current-version>');
+    expect(helperUpdateSource).toContain('codex-path/rg');
+    expect(helperUpdateSource).not.toContain("-path '*/bin/rg'");
+    expect(helperUpdateSource).toContain('reject_dotslash_launcher');
+    expect(helperUpdateSource).toContain('umask 022');
+    expect(helperUpdateSource).toContain('normalize_packaged_app_permissions');
+    expect(helperUpdateSource).toContain('dnf_action="reinstall"');
+    expect(helperUpdateSource).toContain('codex-sudo dnf5 "$dnf_action" -y "$rpm_path"');
   });
 
   test('aur package repackages the canonical GitHub deb release without committed binaries', () => {
