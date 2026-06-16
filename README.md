@@ -6,10 +6,6 @@ Codex desktop app packaging and release repository.
 
 This repo tracks the Linux packaging pipeline for Codex and publishes installable release artifacts.
 
-For broad Codex setup, repo/account preflight, local cleanup-candidate checks,
-automation mode checks, or Spark mission-card defaults, use
-`/home/mario/Repositories/Personal/agent-skills/codex-workflow/SKILL.md`.
-
 ## Layout
 
 - `desktop/`: Electron Forge workspace used to build Linux release packages
