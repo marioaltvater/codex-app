@@ -27,6 +27,29 @@ import {
 } from './recovered-bundle.helpers';
 
 describe('Recovered Codex bundle RED contract', () => {
+  const readRecoveredPackageJson = () =>
+    JSON.parse(readDesktopFile('recovered/app-asar-extracted/package.json')) as {
+      version?: string;
+      buildNumber?: string;
+      codexBuildNumber?: string;
+    };
+  const readRefreshManifest = () =>
+    JSON.parse(readDesktopFile('recovered/refresh-manifest.json')) as {
+      sourceType?: 'dmg' | 'app-asar' | null;
+      dmgPath?: string | null;
+      dmgSha256?: string | null;
+      appAsarPath?: string | null;
+      appAsarSha256?: string | null;
+      version?: string | null;
+      buildNumber?: string | null;
+      electronVersion?: string | null;
+      patchSummary?: {
+        authWebview?: {
+          pluginsPage?: { results: Array<{ label: string }> };
+          pluginsCards?: { results: Array<{ label: string }> };
+        };
+      };
+    };
   const localAppAsarPath = path.resolve(
     desktopRoot,
     '..',
@@ -43,6 +66,14 @@ describe('Recovered Codex bundle RED contract', () => {
       ? ['--app-asar', localAppAsarPath]
       : null;
   const testWithLocalSource = localRefreshArgs ? test : test.skip;
+  const readRecoveredWebviewAssetSources = () => {
+    const assetsRoot = path.join(recoveredRoot, 'webview', 'assets');
+
+    return fs
+      .readdirSync(assetsRoot)
+      .filter((entry) => entry.endsWith('.js'))
+      .map((entry) => fs.readFileSync(path.join(assetsRoot, entry), 'utf8'));
+  };
 
   testWithLocalSource(
     'canonical refresh script patches the new local source bundle into a temp recovered bundle',
@@ -114,6 +145,7 @@ describe('Recovered Codex bundle RED contract', () => {
       const composerBundle = readOutputAsset('composer-');
       const pluginInstallFlowBundle = readOutputAsset('use-plugin-install-flow-');
       const appShellBundle = readOutputAsset('app-shell-');
+      const appMainBundle = readOutputAsset('app-main-');
       const modelSettingsBundle = fs.readFileSync(
         path.join(
           outputRoot,
@@ -144,10 +176,18 @@ describe('Recovered Codex bundle RED contract', () => {
         'utf8',
       );
 
+      const recoveredPackageJson = JSON.parse(
+        fs.readFileSync(path.join(outputRoot, 'package.json'), 'utf8'),
+      ) as {
+        version?: string;
+        buildNumber?: string;
+        codexBuildNumber?: string;
+      };
+
       expect(summary.outputRoot).toBe(outputRoot);
-      expect(summary.version).toBe('26.429.61741');
-      expect(summary.buildNumber).toBe('2429');
-      expect(summary.electronVersion).toBe('41.2.0');
+      expect(summary.version).toBe(recoveredPackageJson.version);
+      expect(summary.buildNumber).toBe(recoveredPackageJson.buildNumber ?? recoveredPackageJson.codexBuildNumber);
+      expect(summary.electronVersion).toMatch(/^\d+\.\d+\.\d+$/);
       expect(summary.appAsarSha256).toMatch(/^[a-f0-9]{64}$/);
       if (summary.sourceType === 'dmg') {
         expect(summary.dmgSha256).toMatch(/^[a-f0-9]{64}$/);
@@ -195,6 +235,15 @@ describe('Recovered Codex bundle RED contract', () => {
       );
       expect(appShellBundle).toContain(
         'return(e===`windows`||e===`linux`)&&window.electronBridge?.showApplicationMenu!=null',
+      );
+      expect(appMainBundle).toContain('sanitizeCodexStatsigBootstrapUser');
+      expect(appMainBundle).toContain('isCodexStatsigSafeValue');
+      expect(summary.patchSummary.authWebview.login.results).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            label: 'post-login statsig bootstrap drops unsupported custom values',
+          }),
+        ]),
       );
       expect(pluginsCardsBundle).toContain('plugins.card.install');
       expect(summary.patchSummary.authWebview.pluginsPage.results).toEqual(
@@ -259,6 +308,56 @@ describe('Recovered Codex bundle RED contract', () => {
     expect(fs.existsSync(path.join(recoveredRoot, 'skills'))).toBe(true);
   });
 
+  test('recovered webview sanitizes unsupported Statsig bootstrap custom fields', () => {
+    const appMainBundle = readRecoveredAsset('app-main-');
+
+    expect(appMainBundle).toContain('sanitizeCodexStatsigBootstrapUser');
+    expect(appMainBundle).toContain('isCodexStatsigSafeValue');
+    expect(appMainBundle).toContain(
+      'isCodexStatsigSafeValue(e){return e===void 0||typeof e==`string`',
+    );
+    expect(appMainBundle).not.toContain('JA.parse(JSON.parse(l))');
+    expect(appMainBundle).not.toContain(
+      'isCodexStatsigSafeValue(e){return e==null||typeof e==`string`',
+    );
+  });
+
+  test('recovered webview bridge keeps renderer logging non-recursive on Linux', () => {
+    const preloadSource = readRecoveredBuildFile('preload.js');
+    const vscodeApiBundle = readRecoveredAsset('vscode-api-');
+
+    expect(preloadSource).toContain('Codex preload failed to forward message from view');
+    expect(preloadSource).not.toContain('return}throw n}}');
+    expect(vscodeApiBundle).toContain(
+      'if(e?.type===`log-message`)return;let t=!1',
+    );
+    expect(vscodeApiBundle).toContain(
+      'typeof n?.sendMessageFromView==`function`',
+    );
+    expect(vscodeApiBundle).toContain(
+      'Promise.resolve(n.sendMessageFromView(r)).catch(()=>{})',
+    );
+    expect(vscodeApiBundle).toContain(
+      'let r=new CustomEvent(`codex-message-from-view`,{detail:e});t&&(r.__codexForwardedViaBridge=!0);try{window.dispatchEvent(r)}catch{}',
+    );
+    expect(vscodeApiBundle).not.toContain('n.sendMessageFromView(r).catch');
+    expect(vscodeApiBundle).not.toContain('let i=n.sendMessageFromView(r);i?.catch?.');
+    expect(vscodeApiBundle).not.toContain('setTimeout(()=>{try{let i=n.sendMessageFromView(r)');
+    expect(vscodeApiBundle).not.toContain('Failed to dispatch message from view');
+    expect(vscodeApiBundle).not.toContain('hr.warning(`Failed to send message from view`');
+  });
+
+  test('recovered review source tab tolerates restored missing hook deps', () => {
+    const reviewFileSourceTabBundle = readRecoveredAsset('review-file-source-tab-');
+
+    expect(reviewFileSourceTabBundle).toContain(
+      'function xo(e,t){if(t==null||e==null)return!1;',
+    );
+    expect(reviewFileSourceTabBundle).not.toContain(
+      'function xo(e,t){if(t===null)return!1;for(var n=0;n<t.length&&n<e.length',
+    );
+  });
+
   test('recovered bootstrap only requires sibling build chunks that are vendored in git', () => {
     const bootstrapSource = readRecoveredBuildFile('bootstrap.js');
     const requiredSiblings = [
@@ -279,16 +378,21 @@ describe('Recovered Codex bundle RED contract', () => {
     const assembleScript = readDesktopFile('scripts/assemble-codex-runtime.mjs');
 
     expect(assembleScript).toContain('resolveLinuxNativeModuleSourceRoot');
-    expect(assembleScript).toContain('normalizeNativeModules(extractedAppRoot)');
+    expect(assembleScript).toContain('assertLinuxNativeModule');
     expect(assembleScript).toContain(
       "path.join(extractedAppRoot, 'node_modules', relativePath)",
     );
+    expect(assembleScript).toContain('expectedElectronAbi');
     expect(assembleScript).toContain("'better-sqlite3'");
     expect(assembleScript).toContain("'better_sqlite3.node'");
     expect(assembleScript).toContain("'node-pty'");
     expect(assembleScript).toContain("'pty.node'");
     expect(assembleScript).toContain("'node-pty.node'");
     expect(assembleScript).toContain('normalizeRuntimeDependencies(extractedAppRoot)');
+    expect(assembleScript).toContain('normalizeNativeModules(extractedAppRoot)');
+    expect(assembleScript.indexOf('normalizeRuntimeDependencies(extractedAppRoot)')).toBeLessThan(
+      assembleScript.indexOf('normalizeNativeModules(extractedAppRoot)'),
+    );
     expect(assembleScript).toContain('collectRuntimeDependencyPackages');
     expect(assembleScript).toContain("'tslib'");
     expect(assembleScript).toContain("'better-sqlite3'");
@@ -307,18 +411,36 @@ describe('Recovered Codex bundle RED contract', () => {
       dependencies?: Record<string, string>;
       scripts?: Record<string, string>;
     };
+    const recoveredPackageJson = readRecoveredPackageJson();
+    const recoveredRuntimePackageJson = JSON.parse(
+      readDesktopFile('recovered/app-asar-extracted/package.json'),
+    ) as {
+      dependencies?: Record<string, string>;
+    };
+    const manifest = readRefreshManifest();
     const bootstrapSource = readDesktopFile('recovered/app-asar-extracted/.vite/build/bootstrap.js');
     const preloadSource = readDesktopFile('recovered/app-asar-extracted/.vite/build/preload.js');
 
     expect(packageJson.main).toBe('recovered/app-asar-extracted/.vite/build/bootstrap.js');
-    expect(packageJson.version).toBe('26.429.61741');
-    expect(packageJson.codexBuildNumber).toBe('2429');
-    expect(packageJson.devDependencies?.electron).toBe('41.2.0');
+    expect(packageJson.version).toBe(recoveredPackageJson.version);
+    expect(packageJson.codexBuildNumber).toBe(
+      recoveredPackageJson.buildNumber ?? recoveredPackageJson.codexBuildNumber,
+    );
+    expect(manifest.electronVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(packageJson.devDependencies?.electron).toBe(manifest.electronVersion);
+    expect(packageJson.dependencies?.['better-sqlite3']).toBe(
+      recoveredRuntimePackageJson.dependencies?.['better-sqlite3']?.replace(/^\^/, ''),
+    );
     expect(packageJson.devDependencies?.['@electron/rebuild']).toBeDefined();
     expect(packageJson.dependencies?.['better-sqlite3']).toBeDefined();
     expect(packageJson.dependencies?.['node-pty']).toBeDefined();
     expect(packageJson.dependencies?.tslib).toBeDefined();
-    expect(packageJson.scripts?.['rebuild:natives']).toContain('electron-rebuild');
+    expect(packageJson.scripts?.['rebuild:natives']).toBe(
+      'node ./scripts/rebuild-native-modules.mjs',
+    );
+    const rebuildNativesSource = readDesktopFile('scripts/rebuild-native-modules.mjs');
+    expect(rebuildNativesSource).toContain('electron-rebuild');
+    expect(rebuildNativesSource).toContain('mkdir -p $(dir $(depfile))');
     expect(packageJson.scripts?.start).toContain('npm run rebuild:natives');
     expect(packageJson.scripts?.package).toContain('npm run rebuild:natives');
     expect(packageJson.scripts?.make).toContain('npm run rebuild:natives');
@@ -336,31 +458,17 @@ describe('Recovered Codex bundle RED contract', () => {
   });
 
   test('tracked refresh manifest records the source metadata for the current recovered bundle', () => {
-    const manifest = JSON.parse(readDesktopFile('recovered/refresh-manifest.json')) as {
-      sourceType?: 'dmg' | 'app-asar' | null;
-      dmgPath?: string | null;
-      dmgSha256?: string | null;
-      appAsarPath?: string | null;
-      appAsarSha256?: string | null;
-      version?: string | null;
-      buildNumber?: string | null;
-      electronVersion?: string | null;
-      patchSummary?: {
-        authWebview?: {
-          pluginsPage?: { results: Array<{ label: string }> };
-          pluginsCards?: { results: Array<{ label: string }> };
-        };
-      };
-    };
+    const manifest = readRefreshManifest();
+    const recoveredPackageJson = readRecoveredPackageJson();
 
     expect(manifest.sourceType).toBe('dmg');
     expect(manifest.appAsarPath).toContain('/Codex.app/Contents/Resources/app.asar');
     expect(manifest.appAsarSha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(manifest.dmgPath).toContain('/Codex.dmg');
+    expect(manifest.dmgPath).toMatch(/\/Codex\.dmg$/);
     expect(manifest.dmgSha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(manifest.version).toBe('26.429.61741');
-    expect(manifest.buildNumber).toBe('2429');
-    expect(manifest.electronVersion).toBe('41.2.0');
+    expect(manifest.version).toBe(recoveredPackageJson.version);
+    expect(manifest.buildNumber).toBe(recoveredPackageJson.buildNumber ?? recoveredPackageJson.codexBuildNumber);
+    expect(manifest.electronVersion).toMatch(/^\d+\.\d+\.\d+$/);
     expect(manifest.patchSummary?.authWebview?.pluginsPage?.results).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -404,31 +512,43 @@ describe('Recovered Codex bundle RED contract', () => {
     expect(webviewIndex).toContain(
       `<script type="module" crossorigin src="./assets/${rendererEntryFileName}">`,
     );
-    expect(rendererEntry).toContain('loginWithChatGpt');
-    expect(rendererEntry).toContain('open-in-browser');
+    expect(rendererEntry).toContain('app-main-');
+    expect(rendererEntry).toContain('preload-helper-');
   });
 
   test('renderer entry keeps ChatGPT auth handoff and branch defaults wired through the active bundle', () => {
-    const rendererEntry = readRecoveredRendererEntry();
+    const assetSources = readRecoveredWebviewAssetSources();
     const loginRoute = readRecoveredAsset('login-route-');
 
-    expect(rendererEntry).toContain('loginWithChatGpt');
-    expect(rendererEntry).toContain('open-in-browser');
+    expect(assetSources.some((source) => source.includes('loginWithChatGpt'))).toBe(true);
+    expect(assetSources.some((source) => source.includes('open-in-browser'))).toBe(true);
     expect(loginRoute).toContain('useExternalBrowser:!0');
   });
 
   test('renderer entry keeps the browser pane enabled for Linux desktop flows', () => {
-    const rendererEntry = readRecoveredRendererEntry();
-    const composerBundle = readRecoveredAsset('composer-');
+    const assetsRoot = path.join(recoveredRoot, 'webview', 'assets');
+    const composerBundles = fs
+      .readdirSync(assetsRoot)
+      .filter((entry) => entry.startsWith('composer-') && entry.endsWith('.js'))
+      .map((entry) => fs.readFileSync(path.join(assetsRoot, entry), 'utf8'));
+    const assetSources = readRecoveredWebviewAssetSources();
 
-    expect(rendererEntry).toContain('toggleBrowserPanel');
-    expect(rendererEntry).toContain('electron-desktop-features-changed');
-    expect(rendererEntry).toContain('`tool_suggest`,`goals`,kr');
-    expect(rendererEntry).toContain('control:u,goals:!0,multiWindow:d');
-    expect(composerBundle).toContain('id:`goals`,title:`Goals`');
-    expect(composerBundle).toContain(
-      'C=[];if((e.patchBatches==null||e.patchBatches.length===1)&&e.unifiedDiff.length>0',
+    expect(assetSources.some((source) => source.includes('toggleBrowserPanel'))).toBe(true);
+    expect(assetSources.some((source) => source.includes('electron-desktop-features-changed'))).toBe(
+      true,
     );
+    expect(composerBundles.some((source) => source.includes('set-thread-goal'))).toBe(true);
+    expect(composerBundles.some((source) => source.includes('set-thread-goal-status'))).toBe(
+      true,
+    );
+    expect(composerBundles.some((source) => source.includes('clear-thread-goal'))).toBe(true);
+    expect(
+      assetSources.some((source) =>
+        /if\(\([a-z]\.patchBatches==null\|\|[a-z]\.patchBatches\.length===1\)&&[a-z]\.unifiedDiff\.length>0/.test(
+          source,
+        ),
+      ),
+    ).toBe(true);
   });
 
   test('plugins page enables the custom title menu on Linux', () => {
@@ -443,6 +563,7 @@ describe('Recovered Codex bundle RED contract', () => {
 
   test('model settings patch hooks remain available even when the latest upstream bundle skips them', () => {
     const modelSettingsSource = readRecoveredAsset('use-model-settings-');
+    const assetSources = readRecoveredWebviewAssetSources();
     const assembleScript = readDesktopFile('scripts/assemble-codex-runtime.mjs');
     const manifest = JSON.parse(
       fs.readFileSync(path.join(desktopRoot, 'recovered', 'refresh-manifest.json'), 'utf8'),
@@ -455,12 +576,28 @@ describe('Recovered Codex bundle RED contract', () => {
     };
 
     expect(modelSettingsSource).toContain('model_reasoning_effort');
-    expect(modelSettingsSource).toContain('configPath');
-    expect(modelSettingsSource).toContain('set-default-model-config-for-host');
+    expect(modelSettingsSource).toContain('modelProvider:');
+    expect(modelSettingsSource).toContain('modelProviders:');
+    expect(modelSettingsSource).toContain('profiles:');
+    expect(assetSources.some((source) => source.includes('set-default-model-config-for-host'))).toBe(
+      true,
+    );
     expect(assembleScript).toContain('model settings saved-config cwd fallback');
     expect(assembleScript).toContain('model settings direct user config write');
     expect(assembleScript).toContain('model settings config path hook position');
-    expect(manifest.patchSummary.modelSettings.results).toEqual([]);
+    expect(manifest.patchSummary.modelSettings.results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'model settings expose provider metadata',
+        }),
+        expect.objectContaining({
+          label: 'model settings accepts provider argument',
+        }),
+        expect.objectContaining({
+          label: 'model settings preserves provider metadata in conversations',
+        }),
+      ]),
+    );
   });
 
   test('forge packaging includes the recovered bundle path', () => {
@@ -523,21 +660,23 @@ describe('Recovered Codex bundle RED contract', () => {
 
   test('main bundle keeps Linux browser-session auth handoff and skips nonexistent git origin paths', () => {
     const mainSource = readRecoveredMainBuildFile();
-    const linuxTargetMatches = mainSource.match(/platforms:\{linux:\{/g) ?? [];
+    const linuxTargetMatches = mainSource.match(/linux:\{/g) ?? [];
 
     expect(mainSource).toContain('useExternalBrowser===!0');
     expect(mainSource).toContain('openUrlWithLinuxBrowserSession');
     expect(mainSource).toContain('function linuxResolveEditorTarget(');
-    expect(mainSource).toContain('id:`cursor`,platforms:{linux:{label:`Cursor`');
-    expect(mainSource).toContain('id:`fileManager`,platforms:{linux:{label:`File Manager`');
+    expect(mainSource).toContain('id:`cursor`');
+    expect(mainSource).toContain('linuxCursor');
+    expect(mainSource).toContain('id:`fileManager`');
+    expect(mainSource).toContain('linuxFileManager');
     expect(mainSource).toMatch(
       /linuxFileManagerDetect\(\)\{return [A-Za-z$_]+\(`xdg-open`\)\?\?linuxResolveAbsoluteCommand\(`\/usr\/bin\/xdg-open`\)\}/,
     );
     expect(linuxTargetMatches.length).toBeGreaterThan(5);
     expect(mainSource).toMatch(
-      /[a-z]=\([a-z]&&[a-z]\.length>0\?[a-z]:[a-z]\.filter\(e=>e!==`~`\)\.map\(t=>e\.[A-Za-z$_]+\([a-z]\)\)\)\.filter\(t=>\{try\{return!!t&&[a-z]\.existsSync\(t\)\}catch\{return!1\}\}\)/,
+      /\)\.filter\([a-z]=>\{try\{return!![a-z]&&[a-z]\.existsSync\([a-z]\)\}catch\{return!1\}\}\),[a-z]=[a-z]\.[A-Za-z$_]+\(\),\{origins:/,
     );
-    expect(mainSource).toContain('windowHostId:this.hostConfig.id}});');
+    expect(mainSource).toContain('hostConfig:e.hostConfig');
   });
 
   test('git worker exposes the refreshed repo-watch and host-path contract', () => {

@@ -1,15 +1,15 @@
 {
   "name": "codex-desktop",
   "productName": "Codex",
-  "version": "26.429.61741",
+  "version": "26.602.71036",
   "description": "Codex",
   "main": "recovered/app-asar-extracted/.vite/build/bootstrap.js",
   "private": true,
   "author": "OpenAI",
   "codexBuildFlavor": "prod",
-  "codexBuildNumber": "2429",
+  "codexBuildNumber": "3685",
   "scripts": {
-    "rebuild:natives": "electron-rebuild -f -w better-sqlite3,node-pty",
+    "rebuild:natives": "node ./scripts/rebuild-native-modules.mjs",
     "start": "npm run rebuild:natives && electron-forge start",
     "package": "npm run rebuild:natives && electron-forge package",
     "assemble:codex-runtime": "node ./scripts/assemble-codex-runtime.mjs",
@@ -25,7 +25,8 @@
     "test:linux": "node ./tests/linux/run-jest.cjs --runInBand",
     "test:linux:codex-package": "node ./tests/linux/run-jest.cjs ./tests/linux/codex-package.red.test.ts --runInBand",
     "test:linux:ci": "node ./tests/linux/run-jest.cjs --ci --runInBand",
-    "test:linux:red": "node ./tests/linux/run-jest.cjs --runInBand --runTestsByPath ./tests/linux/linux-regression.contract.test.ts"
+    "test:linux:red": "node ./tests/linux/run-jest.cjs --runInBand --runTestsByPath ./tests/linux/linux-regression.contract.test.ts",
+    "smoke:linux:runtime": "node ./scripts/smoke-codex-linux-runtime.mjs"
   },
   "keywords": [
     "electron",
@@ -50,7 +51,7 @@
     "@types/jest": "^30.0.0",
     "@typescript-eslint/eslint-plugin": "^5.62.0",
     "@typescript-eslint/parser": "^5.62.0",
-    "electron": "41.2.0",
+    "electron": "42.1.0",
     "eslint": "^8.57.1",
     "eslint-plugin-import": "^2.32.0",
     "jest": "^30.3.0",
@@ -59,7 +60,7 @@
     "vite": "^8.0.3"
   },
   "dependencies": {
-    "better-sqlite3": "^12.8.0",
+    "better-sqlite3": "12.9.0",
     "electron-squirrel-startup": "^1.0.1",
     "node-pty": "^1.1.0",
     "tslib": "^2.8.1"

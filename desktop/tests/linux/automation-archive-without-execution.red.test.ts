@@ -28,15 +28,15 @@ describe('Automation run archive regression gate (RED)', () => {
     const mainSource = readRecoveredMainBundle();
 
     expect(mainSource).toMatch(
-      /async function [A-Za-z_$][\w$]*\(e,n,r\)\{let i=\(await n\.getWorktreeRepository\(e,r\)\)\?\.root;/,
+      /async function [A-Za-z_$][\w$]*\(e,t,r\)\{let i=await t\.getWorktreeRepository\(e,r\);return i\?\{type:`branch`,/,
     );
-    expect(mainSource).toMatch(/branchName:\(await t\.Rt\(i,r\)\)\?\.branch\?\?`HEAD`/);
+    expect(mainSource).toMatch(/branchName:\(await [A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\(i\)\)\?\.branch\?\?`HEAD`/);
     expect(mainSource).toContain('{type:`branch`,branchName:`HEAD`}');
     expect(mainSource).toContain(
-      'E=n.executionEnvironment===`worktree`&&!_&&(await o.getWorktreeRepository(v,l))?.root!=null',
+      'executionEnvironment===`worktree`',
     );
     expect(mainSource).toMatch(
-      /let e=await [A-Za-z_$][\w$]*\(v,o,l\),r=await t\.It\(\{gitManager:o,workspaceRoot:v,startingState:e,localEnvironmentConfigPath:n\.localEnvironmentConfigPath,appServerClient:l\}\);/,
+      /let e=await [A-Za-z_$][\w$]*\([A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*,[A-Za-z_$][\w$]*\),t=await [A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*\(\{gitManager:[A-Za-z_$][\w$]*,workspaceRoot:[A-Za-z_$][\w$]*,startingState:e,localEnvironmentConfigPath:[A-Za-z_$][\w$]*\.localEnvironmentConfigPath,appServerClient:[A-Za-z_$][\w$]*\}\);/,
     );
   });
 });

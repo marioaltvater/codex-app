@@ -34,19 +34,20 @@ describe('Review base branch regression gate (RED)', () => {
 
     expect(workerSource).toContain('async handleDefaultBranch');
     expect(workerSource).toMatch(
-      /let r=\(await [A-Za-z$_][\w$]*\(\s*e\.root,t,n\s*\)\)\?\.branch\?\?null/,
+      /let r=this\.gitManager\.getWorktreeRepositoryForRoot\(e\.root,t\),i=\(await [A-Za-z$_][\w$]*\(r\)\)\?\.branch\?\?null/,
     );
     expect(workerSource).toMatch(
-      /return r\|\|=\(await [A-Za-z$_][\w$]*\(\s*e\.root,10,t,n\s*\)\)\.find\(e=>e===`main`\|\|e===`master`\)\?\?null,X\(\{branch:r\}\)/,
+      /return i\|\|=\(await [A-Za-z$_][\w$]*\(r,10,n\)\)\.find\(e=>e===`main`\|\|e===`master`\)\?\?null,[A-Za-z$_][\w$]*\(\{branch:i\}\)/,
     );
   });
 
   test('renderer branch defaults still fall back to main and seed branch starting state', () => {
-    const rendererSource = readRecoveredAsset('composer-');
+    const viewStateSource = readRecoveredAsset('composer-view-state-');
+    const branchSwitcherSource = readRecoveredAsset('composer-footer-branch-switcher-');
 
-    expect(rendererSource).toContain('default_branch??`main`');
-    expect(rendererSource).toContain('asyncThreadStartingState');
-    expect(rendererSource).toContain('`working-tree`');
-    expect(rendererSource).toContain('`recent-branches`');
+    expect(viewStateSource).toContain('default_branch??`main`');
+    expect(viewStateSource).toContain('asyncThreadStartingState');
+    expect(viewStateSource).toContain('`working-tree`');
+    expect(branchSwitcherSource).toContain('recent-branches');
   });
 });

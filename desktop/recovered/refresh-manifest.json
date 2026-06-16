@@ -1,13 +1,13 @@
 {
   "sourceType": "dmg",
-  "dmgPath": "/home/amwill/Applications/codex-app/Codex.dmg",
-  "dmgSha256": "592b3688de0e8e4d0acb61651ac39cf026b265a1478a8f56b1ef986e91541366",
-  "appAsarPath": "/tmp/codex-dmg-refresh-Bw8ktw/Codex Installer/Codex.app/Contents/Resources/app.asar",
-  "appAsarSha256": "5da6b2e33c7b24ea8b07ea492b8e4d27a8f071e3809d76824e4a8bb99382676d",
-  "outputRoot": "/home/amwill/Applications/codex-app/desktop/recovered/app-asar-extracted",
-  "version": "26.429.61741",
-  "buildNumber": "2429",
-  "electronVersion": "41.2.0",
+  "dmgPath": "/home/mario/Repositories/Personal/codex-app/desktop/tmp/upstream-current-live/Codex.dmg",
+  "dmgSha256": "42d56cfa58f9c03c9069b8f1ea29b38d99932d21495c5ec2b10367c739db0b0f",
+  "appAsarPath": "/tmp/codex-dmg-refresh-RowUlW/Codex Installer/Codex.app/Contents/Resources/app.asar",
+  "appAsarSha256": "56c0d667cd21986e1f964caa2b41d909b4b61ab8b0e748dcf27cbdf7cc915b88",
+  "outputRoot": "/home/mario/Repositories/Personal/codex-app/desktop/recovered/app-asar-extracted",
+  "version": "26.602.71036",
+  "buildNumber": "3685",
+  "electronVersion": "42.1.0",
   "main": ".vite/build/bootstrap.js",
   "patchSummary": {
     "linuxBrowserLauncher": {
@@ -26,6 +26,12 @@
       "results": [
         {
           "label": "preload ipc retry guard",
+          "patched": true,
+          "skipped": false,
+          "reason": null
+        },
+        {
+          "label": "webview bridge catches sync dispatch failures",
           "patched": true,
           "skipped": false,
           "reason": null
@@ -244,9 +250,9 @@
         },
         {
           "label": "avatar overlay activity body measurement matches larger padding",
-          "patched": true,
-          "skipped": false,
-          "reason": null
+          "patched": false,
+          "skipped": true,
+          "reason": "avatar overlay activity body measurement matches larger padding replacement already present"
         }
       ]
     },
@@ -261,7 +267,31 @@
             "reason": null
           },
           {
+            "label": "chatgpt device code requests native external browser",
+            "patched": true,
+            "skipped": false,
+            "reason": null
+          },
+          {
             "label": "single-batch undo prefers unified diff",
+            "patched": true,
+            "skipped": false,
+            "reason": null
+          },
+          {
+            "label": "post-login statsig bootstrap drops unsupported custom values",
+            "patched": true,
+            "skipped": false,
+            "reason": null
+          },
+          {
+            "label": "post-login statsig bootstrap drops null custom values",
+            "patched": false,
+            "skipped": true,
+            "reason": "post-login statsig bootstrap drops null custom values replacement already present"
+          },
+          {
+            "label": "connections settings remain visible for remote host selection",
             "patched": true,
             "skipped": false,
             "reason": null
@@ -290,27 +320,27 @@
           },
           {
             "label": "apps page openInBrowser callback requests native external browser",
-            "patched": false,
-            "skipped": true,
-            "reason": "apps page openInBrowser callback requests native external browser replacement already present"
+            "patched": true,
+            "skipped": false,
+            "reason": null
           },
           {
             "label": "apps page install url requests native external browser",
-            "patched": true,
-            "skipped": false,
-            "reason": null
+            "patched": false,
+            "skipped": true,
+            "reason": "apps page install url requests native external browser replacement already present"
           },
           {
             "label": "apps page resolved url requests native external browser",
-            "patched": true,
-            "skipped": false,
-            "reason": null
+            "patched": false,
+            "skipped": true,
+            "reason": "apps page resolved url requests native external browser replacement already present"
           },
           {
             "label": "apps page browser fallback opens install url",
-            "patched": true,
-            "skipped": false,
-            "reason": null
+            "patched": false,
+            "skipped": true,
+            "reason": "apps page browser fallback opens install url replacement already present"
           },
           {
             "label": "apps page custom title menu is enabled on linux",
@@ -344,19 +374,65 @@
         ]
       }
     },
+    "rendererStability": {
+      "patched": true,
+      "results": [
+        {
+          "label": "review file source tab tolerates missing hook deps",
+          "patched": true,
+          "skipped": false,
+          "reason": null
+        },
+        {
+          "label": "review file source tab tolerates restored sync external store hook queue",
+          "patched": true,
+          "skipped": false,
+          "reason": null
+        }
+      ]
+    },
     "modelSettings": {
+      "patched": true,
+      "results": [
+        {
+          "label": "model settings direct user config write",
+          "patched": true,
+          "skipped": false,
+          "reason": null
+        },
+        {
+          "label": "model settings expose provider metadata",
+          "patched": true,
+          "skipped": false,
+          "reason": null
+        },
+        {
+          "label": "model settings accepts provider argument",
+          "patched": true,
+          "skipped": false,
+          "reason": null
+        },
+        {
+          "label": "model settings preserves provider metadata in conversations",
+          "patched": true,
+          "skipped": false,
+          "reason": null
+        }
+      ]
+    },
+    "providerSwitcher": {
       "patched": false,
       "results": []
     }
   },
   "nativeModuleSummary": {
-    "sourceNodeModulesRoot": "/home/amwill/Applications/codex-app/desktop/node_modules",
+    "expectedElectronAbi": "146",
+    "sourceNodeModulesRoot": "/home/mario/Repositories/Personal/codex-app/desktop/node_modules",
     "copiedFiles": [
       "better-sqlite3/build/Release/better_sqlite3.node",
       "node-pty/build/Release/pty.node",
       "node-pty/build/Release/obj.target/pty.node",
-      "node-pty/bin/linux-x64-143/node-pty.node",
-      "node-pty/bin/linux-x64-145/node-pty.node"
+      "node-pty/bin/linux-x64-146/node-pty.node"
     ]
   },
   "tempRoot": null

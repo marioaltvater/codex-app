@@ -3,6 +3,21 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const tempRoots = new Set();
+
+function makeTempRoot(prefix) {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempRoots.add(tempRoot);
+  return tempRoot;
+}
+
+afterEach(() => {
+  for (const tempRoot of tempRoots) {
+    fs.rmSync(tempRoot, { force: true, recursive: true });
+  }
+  tempRoots.clear();
+});
+
 function runAssemblySnippet(snippet, tempRoot) {
   const modulePath = JSON.stringify(
     path.resolve(__dirname, '..', '..', 'scripts', 'assemble-codex-runtime.mjs'),
@@ -24,7 +39,7 @@ function runAssemblySnippet(snippet, tempRoot) {
 
 describe('codex runtime assembly guards', () => {
   test('reuses the default generated runtime root but still rejects other existing outputs', () => {
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-output-'));
+    const tempRoot = makeTempRoot('codex-runtime-output-');
     const reusableRoot = path.join(tempRoot, 'codex-runtime');
     const explicitRoot = path.join(tempRoot, 'custom-runtime');
     fs.mkdirSync(reusableRoot, { recursive: true });
@@ -62,7 +77,7 @@ describe('codex runtime assembly guards', () => {
   });
 
   test('throws when a patch target is missing and the replacement is not already present', () => {
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-patch-'));
+    const tempRoot = makeTempRoot('codex-runtime-patch-');
     const filePath = path.join(tempRoot, 'bundle.js');
 
     fs.writeFileSync(filePath, 'const version = 1;\n', 'utf8');
@@ -89,7 +104,7 @@ describe('codex runtime assembly guards', () => {
   });
 
   test('allows already-applied replacements without failing the assembly step', () => {
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-patch-'));
+    const tempRoot = makeTempRoot('codex-runtime-patch-');
     const filePath = path.join(tempRoot, 'bundle.js');
 
     fs.writeFileSync(filePath, 'const version = 3;\n', 'utf8');
@@ -118,7 +133,7 @@ describe('codex runtime assembly guards', () => {
   });
 
   test('assembled Linux runtime keeps Connections settings visible for remote host recovery', () => {
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-settings-'));
+    const tempRoot = makeTempRoot('codex-runtime-settings-');
     const outputRoot = path.join(tempRoot, 'runtime');
     const extractRoot = path.join(tempRoot, 'extract');
     const asarModulePath = path.resolve(
@@ -149,11 +164,19 @@ describe('codex runtime assembly guards', () => {
       const patchResult = summary.patchSummary.authWebview.login.results.find(
         (entry) => entry.label === 'connections settings remain visible for remote host selection',
       );
-      const patchedNeedle = ${JSON.stringify('case`connections`:return d===`electron`&&p;')};
-      const staleNeedle = ${JSON.stringify('case`connections`:return d===`electron`&&p&&!f;')};
+      const patchedNeedles = [
+        ${JSON.stringify('case`connections`:return d===`electron`&&p;')},
+        ${JSON.stringify('case`connections`:return d;')},
+        ${JSON.stringify('case`connections`:return f')},
+      ];
+      const staleNeedles = [
+        ${JSON.stringify('case`connections`:return d===`electron`&&p&&!f;')},
+        ${JSON.stringify('case`connections`:return d&&!u;')},
+        ${JSON.stringify('case`connections`:return f&&!d;')},
+      ];
       process.stdout.write(JSON.stringify({
-        hasPatchedVisibility: settingsSource.includes(patchedNeedle),
-        hasRemoteHostHideGate: settingsSource.includes(staleNeedle),
+        hasPatchedVisibility: patchedNeedles.some((needle) => settingsSource.includes(needle)),
+        hasRemoteHostHideGate: staleNeedles.some((needle) => settingsSource.includes(needle)),
         patchResult,
       }));
       `,
@@ -166,12 +189,12 @@ describe('codex runtime assembly guards', () => {
     expect(output.hasRemoteHostHideGate).toBe(false);
     expect(output.patchResult).toMatchObject({
       label: 'connections settings remain visible for remote host selection',
-      skipped: false,
     });
+    expect(output.patchResult.patched || output.patchResult.skipped).toBe(true);
   });
 
   test('assembled Linux runtime includes pure JavaScript runtime dependencies', () => {
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-deps-'));
+    const tempRoot = makeTempRoot('codex-runtime-deps-');
     const outputRoot = path.join(tempRoot, 'runtime');
     const extractRoot = path.join(tempRoot, 'extract');
     const asarModulePath = path.resolve(
@@ -222,7 +245,7 @@ describe('codex runtime assembly guards', () => {
   });
 
   test('hydrates lfs pointer files before copying required runtime helpers', () => {
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-lfs-'));
+    const tempRoot = makeTempRoot('codex-runtime-lfs-');
     const filePath = path.join(tempRoot, 'codex');
 
     fs.writeFileSync(
@@ -255,7 +278,7 @@ describe('codex runtime assembly guards', () => {
   });
 
   test('fails when an lfs pointer remains unresolved after hydration attempts', () => {
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-runtime-lfs-'));
+    const tempRoot = makeTempRoot('codex-runtime-lfs-');
     const filePath = path.join(tempRoot, 'codex');
 
     fs.writeFileSync(

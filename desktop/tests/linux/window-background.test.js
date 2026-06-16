@@ -42,11 +42,11 @@ describe('Linux window background stability', () => {
   test('main bundle keeps the avatar overlay stable on Linux', () => {
     const mainBundle = fs.readFileSync(requireRecoveredBuildAsset(/^main-.*\.js$/), 'utf8');
 
-    expect(mainBundle).toContain(
-      'process.platform===`linux`&&(t.setSkipTaskbar(!0),t.setAlwaysOnTop(!0,`screen-saver`))',
+    expect(mainBundle).toMatch(
+      /process\.platform===`linux`&&\([A-Za-z_$][\w$]*\.setSkipTaskbar\(!0\),[A-Za-z_$][\w$]*\.setAlwaysOnTop\(!0,`screen-saver`\)\)/,
     );
     expect(mainBundle).toContain(
-      'case`avatarOverlay`:return{...FM({alwaysOnTop:!0,platform:n,resizable:!1,thickFrame:!1}),...n===`linux`?{type:`toolbar`}:{},hasShadow:!1};',
+      '...n===`linux`?{type:`toolbar`}:{}',
     );
     expect(mainBundle).toContain(
       'process.platform===`linux`&&(e.setAlwaysOnTop(!0,`screen-saver`),this.startLinuxTopEnforcement()),e.moveTop()',
@@ -65,14 +65,14 @@ describe('Linux window background stability', () => {
     expect(mainBundle).toContain(
       'this.keyboardInteractive=t;if(this.applyPointerInteractivityPolicy()',
     );
-    expect(mainBundle).toContain(
-      '(process.platform===`darwin`||process.platform===`linux`)&&n.app.focus({steal:!0})',
+    expect(mainBundle).toMatch(
+      /\(process\.platform===`darwin`\|\|process\.platform===`linux`\)&&[A-Za-z_$][\w$]*\.app\.focus\(\{steal:!0\}\)/,
     );
-    expect(mainBundle).toContain(
-      'M.avatarOverlayManager.raiseWindow?.()',
+    expect(mainBundle).toMatch(
+      /[A-Za-z_$][\w$]*\.avatarOverlayManager\.raiseWindow\?\.\(\)/,
     );
-    expect(mainBundle).toContain(
-      'n===`linux`?{...e,avatarOverlay:!0}:e',
+    expect(mainBundle).toMatch(
+      /[A-Za-z_$][\w$]*===`linux`\?\{\.\.\.[A-Za-z_$][\w$]*,avatarOverlay:!0\}:[A-Za-z_$][\w$]*/,
     );
     expect(mainBundle).toContain(
       'startLinuxTopEnforcement(){process.platform!==`linux`||this.topEnforcementTimer!=null||',
@@ -93,7 +93,9 @@ describe('Linux window background stability', () => {
     expect(avatarOverlayBundle).toContain(
       'if(e.target.closest(`[data-avatar-mascot="true"]`)==null)return',
     );
-    expect(avatarOverlayBundle).toContain('P.current={startedOnMascot:!0');
+    expect(avatarOverlayBundle).toMatch(
+      /[A-Za-z_$][\w$]*\.current=\{startedOnMascot:!0,hasMoved:!1,pointerId:/,
+    );
   });
 
   test('avatar overlay activity tray keeps the larger Linux bubble layout', () => {
@@ -106,17 +108,17 @@ describe('Linux window background stability', () => {
       'tray:{left:16,top:24,width:560,height:320},viewport:{width:600,height:460}',
     );
     expect(avatarOverlayBundle).toContain('px-5 py-3');
-    expect(avatarOverlayBundle).toContain(
-      'U?`whitespace-pre-wrap`:`whitespace-pre-wrap`',
+    expect(avatarOverlayBundle).toMatch(
+      /`whitespace-pre-wrap`:[A-Za-z_$][\w$]*==null\?`whitespace-pre-wrap`:void 0/,
     );
     expect(avatarOverlayBundle).toContain(
       'mascot:{left:244,top:191,width:112,height:121}',
     );
-    expect(avatarOverlayBundle).toContain(
-      'fe=2,$=2,pe=.035,me=80,he=512,ge=1',
+    expect(avatarOverlayBundle).toMatch(
+      /[A-Za-z_$][\w$]*=2,\$=2,[A-Za-z_$][\w$]*=\.035,[A-Za-z_$][\w$]*=80,[A-Za-z_$][\w$]*=512,[A-Za-z_$][\w$]*=1|\$=2,[A-Za-z_$][\w$]*=2,[A-Za-z_$][\w$]*=\.035,[A-Za-z_$][\w$]*=80,[A-Za-z_$][\w$]*=84,[A-Za-z_$][\w$]*=512,[A-Za-z_$][\w$]*=1|[A-Za-z_$][\w$]*=2,[A-Za-z_$][\w$]*=2,[A-Za-z_$][\w$]*=\.035,[A-Za-z_$][\w$]*=80,[A-Za-z_$][\w$]*=84,[A-Za-z_$][\w$]*=512,[A-Za-z_$][\w$]*=1/,
     );
     expect(avatarOverlayBundle).toContain(
-      'invisible absolute inset-x-5 top-0 -z-10',
+      '"data-avatar-overlay-measure-body":`true`',
     );
   });
 

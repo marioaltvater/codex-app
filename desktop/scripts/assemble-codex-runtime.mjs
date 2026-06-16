@@ -1,12 +1,15 @@
 import crypto from 'node:crypto';
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import asar from '@electron/asar';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const require = createRequire(import.meta.url);
+const nodeAbi = require('node-abi');
 const desktopRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(desktopRoot, '..');
 const gitLfsPointerPrefix = 'version https://git-lfs.github.com/spec/v1';
@@ -35,9 +38,47 @@ const linuxBrowserLauncherSourcePath = path.join(
 );
 const preloadPatchPattern =
   /sendMessageFromView:async t=>\{(.*?),await e\.ipcRenderer\.invoke\(([\w$]+),t\)\}/;
+const preloadThrowingRetryPatchPattern =
+  /sendMessageFromView:async t=>\{(.*?);try\{await e\.ipcRenderer\.invoke\(([\w$]+),t\)\}catch\(n\)\{if\(String\(n\?\.message\?\?n\)\.includes\(`No handler registered`\)\)\{setTimeout\(\(\)=>\{e\.ipcRenderer\.invoke\(\2,t\)\.catch\(\(\)=>\{\}\)\},250\);return\}throw n\}\}/;
 const preloadPatchReplacement =
-  'sendMessageFromView:async t=>{$1;try{await e.ipcRenderer.invoke($2,t)}catch(n){if(String(n?.message??n).includes(`No handler registered`)){setTimeout(()=>{e.ipcRenderer.invoke($2,t).catch(()=>{})},250);return}throw n}}';
-const preloadPatchMarker = ';try{await e.ipcRenderer.invoke(';
+  'sendMessageFromView:async t=>{$1;try{await e.ipcRenderer.invoke($2,t)}catch(n){if(String(n?.message??n).includes(`No handler registered`)){setTimeout(()=>{e.ipcRenderer.invoke($2,t).catch(()=>{})},250);return}console.warn(`Codex preload failed to forward message from view`,n)}}';
+const preloadPatchMarker = 'Codex preload failed to forward message from view';
+const webviewBridgePostMessagePatchTarget =
+  'var Cr,wr={postMessage:e=>{let t=!1,n=window.electronBridge;if(n?.sendMessageFromView){let r=e;n.sendMessageFromView(r).catch(t=>{r.type!==`log-message`&&hr.warning(`Failed to send message from view`,{safe:{type:r.type},sensitive:{message:e,error:t}})}),t=!0}let r=new CustomEvent(`codex-message-from-view`,{detail:e});t&&(r.__codexForwardedViaBridge=!0),window.dispatchEvent(r)},getState:()=>Cr,setState:e=>{Cr=e}},$=class';
+const webviewBridgePostMessageStaleRecursivePatchTarget =
+  'var Cr,wr={postMessage:e=>{let t=!1,n=window.electronBridge;if(n?.sendMessageFromView){let r=e;try{let i=n.sendMessageFromView(r);i&&typeof i.catch==`function`&&i.catch(t=>{r.type!==`log-message`&&hr.warning(`Failed to send message from view`,{safe:{type:r.type},sensitive:{message:e,error:t}})})}catch(t){r.type!==`log-message`&&hr.warning(`Failed to send message from view`,{safe:{type:r.type},sensitive:{message:e,error:t}})}t=!0}let r=new CustomEvent(`codex-message-from-view`,{detail:e});t&&(r.__codexForwardedViaBridge=!0);try{window.dispatchEvent(r)}catch(t){e.type!==`log-message`&&hr.warning(`Failed to dispatch message from view`,{safe:{type:e.type},sensitive:{message:e,error:t}})}},getState:()=>Cr,setState:e=>{Cr=e}},$=class';
+const webviewBridgePostMessageStaleDeferredPatchTarget =
+  'var Cr,wr={postMessage:e=>{let t=!1,n=window.electronBridge;if(typeof n?.sendMessageFromView==`function`){let r=e;setTimeout(()=>{try{let i=n.sendMessageFromView(r);i&&typeof i.catch==`function`&&i.catch(t=>{r.type!==`log-message`&&console.warn(`Failed to send message from view`,t)})}catch(t){r.type!==`log-message`&&console.warn(`Failed to send message from view`,t)}},0),t=!0}let r=new CustomEvent(`codex-message-from-view`,{detail:e});t&&(r.__codexForwardedViaBridge=!0);try{window.dispatchEvent(r)}catch(t){e.type!==`log-message`&&console.warn(`Failed to dispatch message from view`,t)}},getState:()=>Cr,setState:e=>{Cr=e}},$=class';
+const webviewBridgePostMessageStaleLocalOnlyPatchTarget =
+  'var Cr,wr={postMessage:e=>{let t=new CustomEvent(`codex-message-from-view`,{detail:e});try{window.dispatchEvent(t)}catch(n){e.type!==`log-message`&&console.warn(`Failed to dispatch message from view`,n)}},getState:()=>Cr,setState:e=>{Cr=e}},$=class';
+const webviewBridgePostMessageStaleGuardedPatchTarget =
+  'var Cr,wr={postMessage:e=>{let t=!1,n=window.electronBridge;if(typeof n?.sendMessageFromView==`function`){let r=e;try{Promise.resolve(n.sendMessageFromView(r)).catch(()=>{})}catch{}t=!0}let r=new CustomEvent(`codex-message-from-view`,{detail:e});t&&(r.__codexForwardedViaBridge=!0);try{window.dispatchEvent(r)}catch{}},getState:()=>Cr,setState:e=>{Cr=e}},$=class';
+const webviewBridgePostMessagePatchReplacement =
+  'var Cr,wr={postMessage:e=>{if(e?.type===`log-message`)return;let t=!1,n=window.electronBridge;if(typeof n?.sendMessageFromView==`function`){let r=e;try{Promise.resolve(n.sendMessageFromView(r)).catch(()=>{})}catch{}t=!0}let r=new CustomEvent(`codex-message-from-view`,{detail:e});t&&(r.__codexForwardedViaBridge=!0);try{window.dispatchEvent(r)}catch{}},getState:()=>Cr,setState:e=>{Cr=e}},$=class';
+const webviewBridgePostMessagePatchAlternatives = [
+  {
+    target: webviewBridgePostMessagePatchTarget,
+    replacement: webviewBridgePostMessagePatchReplacement,
+  },
+  {
+    target: webviewBridgePostMessageStaleRecursivePatchTarget,
+    replacement: webviewBridgePostMessagePatchReplacement,
+  },
+  {
+    target: webviewBridgePostMessageStaleDeferredPatchTarget,
+    replacement: webviewBridgePostMessagePatchReplacement,
+  },
+  {
+    target: webviewBridgePostMessageStaleLocalOnlyPatchTarget,
+    replacement: webviewBridgePostMessagePatchReplacement,
+  },
+  {
+    target: webviewBridgePostMessageStaleGuardedPatchTarget,
+    replacement: webviewBridgePostMessagePatchReplacement,
+  },
+];
+const webviewBridgePostMessagePatchMarker =
+  'if(e?.type===`log-message`)return;let t=!1';
 const bootstrapPatchPattern =
   /([\w$]+)\.captureException\(([\w$]+),\{tags:\{phase:`bootstrap-import-main`\}\}\),await ([\w$]+)\(\2\)/;
 const bootstrapPatchReplacement =
@@ -55,6 +96,18 @@ const bootstrapLinuxGitWrapperAlternatives = [
       'require(`node:crypto`);let i=require(`node:child_process`);var a=`desktop.intelLaunchWarning.message`,',
     replacement:
       'require(`node:crypto`);let i=require(`node:child_process`);if(process.platform===`linux`&&typeof process.resourcesPath==`string`){let e=process.env.PATH??``,t=process.resourcesPath;e.split(`:`).includes(t)||(process.env.PATH=e?`${t}:${e}`:t)}var a=`desktop.intelLaunchWarning.message`,',
+  },
+  {
+    target:
+      'require(`node:crypto`);let a=require(`node:child_process`);var o=`desktop.intelLaunchWarning.message`,',
+    replacement:
+      'require(`node:crypto`);let a=require(`node:child_process`);if(process.platform===`linux`&&typeof process.resourcesPath==`string`){let e=process.env.PATH??``,t=process.resourcesPath;e.split(`:`).includes(t)||(process.env.PATH=e?`${t}:${e}`:t)}var o=`desktop.intelLaunchWarning.message`,',
+  },
+  {
+    target:
+      'require(`node:crypto`);let c=require(`node:child_process`);var l=`desktop.intelLaunchWarning.message`,',
+    replacement:
+      'require(`node:crypto`);let c=require(`node:child_process`);if(process.platform===`linux`&&typeof process.resourcesPath==`string`){let e=process.env.PATH??``,t=process.resourcesPath;e.split(`:`).includes(t)||(process.env.PATH=e?`${t}:${e}`:t)}var l=`desktop.intelLaunchWarning.message`,',
   },
 ];
 const bootstrapLinuxGitWrapperMarker =
@@ -126,9 +179,42 @@ const mainGitOriginsPatchAlternatives = [
     replacement:
       'let a=this.getRequestAppServerClient(i).hostConfig,o=t.Ar(a),s=L(n??[],o).map(t=>e.Ht(t)),c=N((0,r.homedir)(),o),l=t.o(this.globalState),u=t.r(this.globalState),d=l.length>0?l:u??[],f=(s&&s.length>0?s:d.filter(e=>e!==`~`).map(t=>e.Ht(t))).filter(t=>{try{return!!t&&o.existsSync(t)}catch{return!1}}),{origins:p}=await this.requestGitWorker({method:`git-origins`,params:{dirs:f,hostConfig:a,windowHostId:this.hostConfig.id}});',
   },
+  {
+    target:
+      'let o=this.getRequestAppServerClient(i).hostConfig,s=t.Ar(o),c=ie(r??[],s).map(t=>e.hn(t)),l=F((0,a.homedir)(),s),u=n.s(this.globalState),d=n.i(this.globalState),f=u.length>0?u:d??[],p=c&&c.length>0?c:f.filter(e=>e!==`~`).map(t=>e.hn(t)),m=t.ct(),{origins:h}=await this.requestGitWorker({method:`git-origins`,params:{dirs:p,hostConfig:o,operationSource:m.source}});',
+    replacement:
+      'let o=this.getRequestAppServerClient(i).hostConfig,s=t.Ar(o),c=ie(r??[],s).map(t=>e.hn(t)),l=F((0,a.homedir)(),s),u=n.s(this.globalState),d=n.i(this.globalState),f=u.length>0?u:d??[],p=(c&&c.length>0?c:f.filter(e=>e!==`~`).map(t=>e.hn(t))).filter(t=>{try{return!!t&&s.existsSync(t)}catch{return!1}}),m=t.ct(),{origins:h}=await this.requestGitWorker({method:`git-origins`,params:{dirs:p,hostConfig:o,operationSource:m.source}});',
+  },
+  {
+    target:
+      'let a=this.getRequestAppServerClient(i).hostConfig,s=n.Nr(a),c=oe(e??[],s).map(e=>t.hn(e)),l=P((0,o.homedir)(),s),u=r.s(this.globalState),d=r.i(this.globalState),f=u.length>0?u:d??[],p=c&&c.length>0?c:f.filter(e=>e!==`~`).map(e=>t.hn(e)),m=n.dt(),{origins:h}=await this.requestGitWorker({method:`git-origins`,params:{dirs:p,hostConfig:a,operationSource:m.source}});',
+    replacement:
+      'let a=this.getRequestAppServerClient(i).hostConfig,s=n.Nr(a),c=oe(e??[],s).map(e=>t.hn(e)),l=P((0,o.homedir)(),s),u=r.s(this.globalState),d=r.i(this.globalState),f=u.length>0?u:d??[],p=(c&&c.length>0?c:f.filter(e=>e!==`~`).map(e=>t.hn(e))).filter(e=>{try{return!!e&&s.existsSync(e)}catch{return!1}}),m=n.dt(),{origins:h}=await this.requestGitWorker({method:`git-origins`,params:{dirs:p,hostConfig:a,operationSource:m.source}});',
+  },
 ];
 const mainGitOriginsPatchMarker =
   '.filter(t=>{try{return!!t&&a.existsSync(t)}catch{return!1}}),{origins:f}';
+const statsigBootstrapParsePatchTarget =
+  ']),{user:u}=JA.parse(JSON.parse(l));return{statsigPayload:l,user:u}}finally{c!=null&&globalThis.clearTimeout(c)}}';
+const statsigBootstrapParsePatchReplacement =
+  ']),d=JSON.parse(l),u=sanitizeCodexStatsigBootstrapUser(d),{user:f}=JA.parse(d);return{statsigPayload:l,user:f}}finally{c!=null&&globalThis.clearTimeout(c)}}function sanitizeCodexStatsigBootstrapUser(e){let t=e?.user;if(t&&typeof t==`object`)for(let e of[`custom`,`privateAttributes`]){let n=t[e];if(n&&typeof n==`object`&&!Array.isArray(n))for(let[e,t]of Object.entries(n))isCodexStatsigSafeValue(t)||delete n[e]}}function isCodexStatsigSafeValue(e){return e===void 0||typeof e==`string`||typeof e==`number`||typeof e==`boolean`||Array.isArray(e)&&e.every(e=>typeof e==`string`)}';
+const statsigBootstrapParsePatchMarker = 'sanitizeCodexStatsigBootstrapUser';
+const statsigBootstrapNullSafePatchTarget =
+  'function isCodexStatsigSafeValue(e){return e==null||typeof e==`string`||typeof e==`number`||typeof e==`boolean`||Array.isArray(e)&&e.every(e=>typeof e==`string`)}';
+const statsigBootstrapNullSafePatchReplacement =
+  'function isCodexStatsigSafeValue(e){return e===void 0||typeof e==`string`||typeof e==`number`||typeof e==`boolean`||Array.isArray(e)&&e.every(e=>typeof e==`string`)}';
+const rendererHookDepsNullSafePatchTarget =
+  'function xo(e,t){if(t===null)return!1;for(var n=0;n<t.length&&n<e.length;n++)if(!Sr(e[n],t[n]))return!1;return!0}';
+const rendererHookDepsNullSafePatchReplacement =
+  'function xo(e,t){if(t==null||e==null)return!1;for(var n=0;n<t.length&&n<e.length;n++)if(!Sr(e[n],t[n]))return!1;return!0}';
+const rendererHookDepsNullSafePatchMarker =
+  'function xo(e,t){if(t==null||e==null)return!1;';
+const rendererUseSyncExternalStoreNullQueuePatchTarget =
+  'a=a.queue,us(Ho.bind(null,r,a,e),[e]),a.getSnapshot!==t';
+const rendererUseSyncExternalStoreNullQueuePatchReplacement =
+  'a=a.queue??(a.queue={value:n,getSnapshot:t}),us(Ho.bind(null,r,a,e),[e]),a.getSnapshot!==t';
+const rendererUseSyncExternalStoreNullQueuePatchMarker =
+  'a=a.queue??(a.queue={value:n,getSnapshot:t}),us(Ho.bind(null,r,a,e),[e])';
 const mainOpenInBrowserPatchAlternatives = [
   {
     target:
@@ -171,6 +257,18 @@ const mainOpenInBrowserPatchAlternatives = [
       'case`open-in-browser`:{let{url:e}=i;if(i.useExternalBrowser===!0){if(typeof e==`string`&&Yu(e))try{await n.shell.openExternal(e)}catch(e){Z().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else Z().warning(`Open-in-browser received invalid url`);break}if(typeof e==`string`&&dT(e))try{if(Ju({browserPaneEnabled:de().browserPane,link:{type:`url`,url:e}})){r.send(U,{open:!0,type:`toggle-browser-panel`,url:e});break}await n.shell.openExternal(e)}catch(e){Z().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else Z().warning(`Open-in-browser received invalid url`);break}',
     replacement:
       'case`open-in-browser`:{let{url:e}=i;if(i.useExternalBrowser===!0){if(typeof e==`string`&&Yu(e))try{if(process.platform===`linux`){let i=require(`../../scripts/linux-browser-launch.js`),a=await i.openUrlWithLinuxBrowserSession(e);if(!a.launched){a.error&&Z().warning(`Linux browser session launch failed; falling back to shell.openExternal`,{safe:{code:a.code??null},sensitive:{error:a.error}}),await n.shell.openExternal(e)}}else await n.shell.openExternal(e)}catch(e){Z().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else Z().warning(`Open-in-browser received invalid url`);break}if(typeof e==`string`&&dT(e))try{if(Ju({browserPaneEnabled:de().browserPane,link:{type:`url`,url:e}})){r.send(U,{open:!0,type:`toggle-browser-panel`,url:e});break}await n.shell.openExternal(e)}catch(e){Z().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else Z().warning(`Open-in-browser received invalid url`);break}',
+  },
+  {
+    target:
+      'case`open-in-browser`:{let{url:e}=a;if(typeof e==`string`&&this.windowManager.queueCodexDeepLinkUrl(e,a.originHostId))break;if(a.useExternalBrowser===!0){if(typeof e==`string`&&cv(e))try{await i.shell.openExternal(e)}catch(e){$().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else $().warning(`Open-in-browser received invalid url`);break}if(typeof e==`string`&&UG(e))try{if(sv({browserPaneEnabled:ye().browserPane,link:{type:`url`,url:e}})){r.send(I,{type:`toggle-browser-panel`,open:!0,url:e,hostId:a.hostId,source:a.source??`manual`,initiator:a.initiator??`open_in_browser_bridge`});break}await i.shell.openExternal(e)}catch(e){$().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else $().warning(`Open-in-browser received invalid url`);break}',
+    replacement:
+      'case`open-in-browser`:{let{url:e}=a;if(typeof e==`string`&&this.windowManager.queueCodexDeepLinkUrl(e,a.originHostId))break;if(a.useExternalBrowser===!0){if(typeof e==`string`&&cv(e))try{if(process.platform===`linux`){let a=require(`../../scripts/linux-browser-launch.js`),o=await a.openUrlWithLinuxBrowserSession(e);if(!o.launched){o.error&&$().warning(`Linux browser session launch failed; falling back to shell.openExternal`,{safe:{code:o.code??null},sensitive:{error:o.error}}),await i.shell.openExternal(e)}}else await i.shell.openExternal(e)}catch(e){$().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else $().warning(`Open-in-browser received invalid url`);break}if(typeof e==`string`&&UG(e))try{if(sv({browserPaneEnabled:ye().browserPane,link:{type:`url`,url:e}})){r.send(I,{type:`toggle-browser-panel`,open:!0,url:e,hostId:a.hostId,source:a.source??`manual`,initiator:a.initiator??`open_in_browser_bridge`});break}await i.shell.openExternal(e)}catch(e){$().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else $().warning(`Open-in-browser received invalid url`);break}',
+  },
+  {
+    target:
+      'case`open-in-browser`:{let{url:t}=i;if(typeof t==`string`&&this.windowManager.queueCodexDeepLinkUrl(t,i.originHostId))break;if(i.useExternalBrowser===!0){if(typeof t==`string`&&Cv(t))try{await a.shell.openExternal(t)}catch(e){$().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else $().warning(`Open-in-browser received invalid url`);break}if(typeof t==`string`&&fG(t))try{if(Sv({browserPaneEnabled:Be().browserPane,link:{type:`url`,url:t}})){e.send(F,{type:`toggle-browser-panel`,open:!0,url:t,hostId:i.hostId,source:i.source??`manual`,initiator:i.initiator??`open_in_browser_bridge`});break}await a.shell.openExternal(t)}catch(e){$().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else $().warning(`Open-in-browser received invalid url`);break}',
+    replacement:
+      'case`open-in-browser`:{let{url:t}=i;if(typeof t==`string`&&this.windowManager.queueCodexDeepLinkUrl(t,i.originHostId))break;if(i.useExternalBrowser===!0){if(typeof t==`string`&&Cv(t))try{if(process.platform===`linux`){let n=require(`../../scripts/linux-browser-launch.js`),r=await n.openUrlWithLinuxBrowserSession(t);if(!r.launched){r.error&&$().warning(`Linux browser session launch failed; falling back to shell.openExternal`,{safe:{code:r.code??null},sensitive:{error:r.error}}),await a.shell.openExternal(t)}}else await a.shell.openExternal(t)}catch(e){$().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else $().warning(`Open-in-browser received invalid url`);break}if(typeof t==`string`&&fG(t))try{if(Sv({browserPaneEnabled:Be().browserPane,link:{type:`url`,url:t}})){e.send(F,{type:`toggle-browser-panel`,open:!0,url:t,hostId:i.hostId,source:i.source??`manual`,initiator:i.initiator??`open_in_browser_bridge`});break}await a.shell.openExternal(t)}catch(e){$().error(`Open-in-browser failed`,{safe:{},sensitive:{error:e}})}else $().warning(`Open-in-browser received invalid url`);break}',
   },
 ];
 const mainOpenInBrowserPatchMarker = 'openUrlWithLinuxBrowserSession';
@@ -217,6 +315,18 @@ const mainLinuxOpaqueWindowPatchAlternatives = [
     replacement:
       'function PM({platform:e,appearance:t,opaqueWindowsEnabled:n,prefersDarkColors:r}){if(e===`win32`&&!jM(t))return n?{backgroundColor:r?fM:pM,backgroundMaterial:`none`}:{backgroundColor:dM,backgroundMaterial:`mica`};if(e===`linux`&&!jM(t))return{backgroundColor:r?fM:pM,backgroundMaterial:null};return{backgroundColor:dM,backgroundMaterial:null}}',
   },
+  {
+    target:
+      'function r0({platform:e,appearance:t,opaqueWindowsEnabled:n,prefersDarkColors:r}){return n&&!Z1(t)&&(e===`darwin`||e===`win32`)?{backgroundColor:r?A1:j1,backgroundMaterial:e===`win32`?`none`:null}:e===`win32`&&!Z1(t)?{backgroundColor:k1,backgroundMaterial:`mica`}:{backgroundColor:k1,backgroundMaterial:null}}',
+    replacement:
+      'function r0({platform:e,appearance:t,opaqueWindowsEnabled:n,prefersDarkColors:r}){if(n&&!Z1(t)&&(e===`darwin`||e===`win32`))return{backgroundColor:r?A1:j1,backgroundMaterial:e===`win32`?`none`:null};if(e===`win32`&&!Z1(t))return{backgroundColor:k1,backgroundMaterial:`mica`};if(e===`linux`&&!Z1(t))return{backgroundColor:r?A1:j1,backgroundMaterial:null};return{backgroundColor:k1,backgroundMaterial:null}}',
+  },
+  {
+    target:
+      'function I2({platform:e,appearance:t,opaqueWindowsEnabled:n,prefersDarkColors:r}){return n&&!A2(t)&&(e===`darwin`||e===`win32`)?{backgroundColor:r?a2:o2,backgroundMaterial:e===`win32`?`none`:null}:e===`win32`&&!A2(t)?{backgroundColor:i2,backgroundMaterial:`mica`}:{backgroundColor:i2,backgroundMaterial:null}}',
+    replacement:
+      'function I2({platform:e,appearance:t,opaqueWindowsEnabled:n,prefersDarkColors:r}){if(n&&!A2(t)&&(e===`darwin`||e===`win32`))return{backgroundColor:r?a2:o2,backgroundMaterial:e===`win32`?`none`:null};if(e===`win32`&&!A2(t))return{backgroundColor:i2,backgroundMaterial:`mica`};if(e===`linux`&&!A2(t))return{backgroundColor:r?a2:o2,backgroundMaterial:null};return{backgroundColor:i2,backgroundMaterial:null}}',
+  },
 ];
 const mainLinuxOpaqueWindowPatchMarker = 'backgroundMaterial:`mica`};if(e===`linux`&&';
 const mainLinuxTitleBarOverlayColorPatchAlternatives = [
@@ -237,6 +347,18 @@ const mainLinuxTitleBarOverlayColorPatchAlternatives = [
       'function xM(){return{color:dM,symbolColor:n.nativeTheme.shouldUseDarkColors?bM:yM,height:vM}}',
     replacement:
       'function xM(){return process.platform===`linux`?{color:`#2b2f36`,symbolColor:`#ffffff`,height:vM}:{color:dM,symbolColor:n.nativeTheme.shouldUseDarkColors?bM:yM,height:vM}}',
+  },
+  {
+    target:
+      'function V1(){return{color:k1,symbolColor:i.nativeTheme.shouldUseDarkColors?B1:z1,height:R1}}',
+    replacement:
+      'function V1(){return process.platform===`linux`?{color:`#2b2f36`,symbolColor:`#ffffff`,height:R1}:{color:k1,symbolColor:i.nativeTheme.shouldUseDarkColors?B1:z1,height:R1}}',
+  },
+  {
+    target:
+      'function b2(e=1){return{color:i2,symbolColor:a.nativeTheme.shouldUseDarkColors?v2:_2,height:Math.round(g2*e)}}',
+    replacement:
+      'function b2(e=1){return process.platform===`linux`?{color:`#2b2f36`,symbolColor:`#ffffff`,height:Math.round(g2*e)}:{color:i2,symbolColor:a.nativeTheme.shouldUseDarkColors?v2:_2,height:Math.round(g2*e)}}',
   },
 ];
 const mainLinuxTitleBarOverlayColorPatchMarker =
@@ -266,6 +388,16 @@ const mainLinuxPrimaryTitleBarPatchAlternatives = [
     target: 'n===`win32`?{titleBarStyle:`hidden`,titleBarOverlay:xM()}:{titleBarStyle:`default`}',
     replacement:
       '(n===`win32`||n===`linux`)?{titleBarStyle:`hidden`,titleBarOverlay:xM()}:{titleBarStyle:`default`}',
+  },
+  {
+    target: 'n===`win32`?{titleBarStyle:`hidden`,titleBarOverlay:V1()}:{titleBarStyle:`default`}',
+    replacement:
+      '(n===`win32`||n===`linux`)?{titleBarStyle:`hidden`,titleBarOverlay:V1()}:{titleBarStyle:`default`}',
+  },
+  {
+    target: 'n===`win32`?{titleBarStyle:`hidden`,titleBarOverlay:b2(r)}:{titleBarStyle:`default`}',
+    replacement:
+      '(n===`win32`||n===`linux`)?{titleBarStyle:`hidden`,titleBarOverlay:b2(r)}:{titleBarStyle:`default`}',
   },
 ];
 const mainLinuxPrimaryTitleBarPatchMarker =
@@ -310,6 +442,12 @@ const mainLinuxAvatarOverlayOnTopPatchAlternatives = [
     replacement:
       't.setAlwaysOnTop(!0,`floating`),process.platform===`linux`&&(t.setSkipTaskbar(!0),t.setAlwaysOnTop(!0,`screen-saver`)),t.setMenuBarVisibility(!1),this.addDisplayChangeListeners()',
   },
+  {
+    target:
+      'e.setAlwaysOnTop(!0,`floating`),e.setMenuBarVisibility(!1),this.addDisplayChangeListeners()',
+    replacement:
+      'e.setAlwaysOnTop(!0,`floating`),process.platform===`linux`&&(e.setSkipTaskbar(!0),e.setAlwaysOnTop(!0,`screen-saver`)),e.setMenuBarVisibility(!1),this.addDisplayChangeListeners()',
+  },
 ];
 const mainLinuxAvatarOverlayOnTopPatchMarker =
   'process.platform===`linux`&&(t.setSkipTaskbar(!0),t.setAlwaysOnTop(!0,`screen-saver`))';
@@ -320,9 +458,21 @@ const mainLinuxAvatarOverlayTypePatchAlternatives = [
     replacement:
       'case`avatarOverlay`:return{...FM({alwaysOnTop:!0,platform:n,resizable:!1,thickFrame:!1}),...n===`linux`?{type:`toolbar`}:{},hasShadow:!1};',
   },
+  {
+    target:
+      'case`avatarOverlay`:return{...a0({alwaysOnTop:!0,platform:n,resizable:!1,thickFrame:!1}),hasShadow:!1};',
+    replacement:
+      'case`avatarOverlay`:return{...a0({alwaysOnTop:!0,platform:n,resizable:!1,thickFrame:!1}),...n===`linux`?{type:`toolbar`}:{},hasShadow:!1};',
+  },
+  {
+    target:
+      'case`avatarOverlay`:return{...R2({alwaysOnTop:!0,platform:n,resizable:!1,thickFrame:!1}),hasShadow:!1};',
+    replacement:
+      'case`avatarOverlay`:return{...R2({alwaysOnTop:!0,platform:n,resizable:!1,thickFrame:!1}),...n===`linux`?{type:`toolbar`}:{},hasShadow:!1};',
+  },
 ];
 const mainLinuxAvatarOverlayTypePatchMarker =
-  'case`avatarOverlay`:return{...FM({alwaysOnTop:!0,platform:n,resizable:!1,thickFrame:!1}),...n===`linux`?{type:`toolbar`}:{},hasShadow:!1};';
+  ',...n===`linux`?{type:`toolbar`}:{},hasShadow:!1};';
 const mainLinuxAvatarOverlayShowPatchAlternatives = [
   {
     target:
@@ -415,15 +565,37 @@ const mainLinuxAvatarOverlayFocusRaisePatchAlternatives = [
     replacement:
       'let ie=()=>{z.refreshApplicationMenu(),M.avatarOverlayManager.raiseWindow?.()};',
   },
+  {
+    target: 'let me=()=>{pe.refreshApplicationMenu()};',
+    replacement:
+      'let me=()=>{pe.refreshApplicationMenu(),P.avatarOverlayManager.raiseWindow?.()};',
+  },
+  {
+    target: 'let pe=()=>{fe.refreshApplicationMenu()};',
+    replacement:
+      'let pe=()=>{fe.refreshApplicationMenu(),N.avatarOverlayManager.raiseWindow?.()};',
+  },
 ];
 const mainLinuxAvatarOverlayFocusRaisePatchMarker =
-  'M.avatarOverlayManager.raiseWindow?.()';
+  '.avatarOverlayManager.raiseWindow?.()';
 const mainLinuxAvatarOverlayFocusableWindowPatchAlternatives = [
   {
     target:
       'appearance:`avatarOverlay`,focusable:!1,show:!1,initialRoute:pO',
     replacement:
       'appearance:`avatarOverlay`,focusable:process.platform===`linux`?!0:!1,show:!1,initialRoute:pO',
+  },
+  {
+    target:
+      'appearance:`avatarOverlay`,focusable:!1,show:!1,initialRoute:VX',
+    replacement:
+      'appearance:`avatarOverlay`,focusable:process.platform===`linux`?!0:!1,show:!1,initialRoute:VX',
+  },
+  {
+    target:
+      'appearance:`avatarOverlay`,focusable:!1,show:!1,initialRoute:vQ',
+    replacement:
+      'appearance:`avatarOverlay`,focusable:process.platform===`linux`?!0:!1,show:!1,initialRoute:vQ',
   },
 ];
 const mainLinuxAvatarOverlayFocusableWindowPatchMarker =
@@ -441,6 +613,18 @@ const mainLinuxAvatarOverlayKeyboardFocusPatchAlternatives = [
     replacement:
       'this.keyboardInteractive=t;if(this.applyPointerInteractivityPolicy(),!t){process.platform!==`linux`&&r.setFocusable(!1);return}r.setFocusable(!0),r.show(),(process.platform===`darwin`||process.platform===`linux`)&&n.app.focus({steal:!0}),r.focus(),r.webContents.focus()',
   },
+  {
+    target:
+      'if(this.applyPointerInteractivityPolicy(),!t){n.setFocusable(!1);return}n.setFocusable(!0),n.show(),process.platform===`darwin`&&i.app.focus({steal:!0}),n.focus(),n.webContents.focus()',
+    replacement:
+      'this.keyboardInteractive=t;if(this.applyPointerInteractivityPolicy(),!t){process.platform!==`linux`&&n.setFocusable(!1);return}n.setFocusable(!0),n.show(),(process.platform===`darwin`||process.platform===`linux`)&&i.app.focus({steal:!0}),n.focus(),n.webContents.focus()',
+  },
+  {
+    target:
+      'if(this.applyPointerInteractivityPolicy(),!t){n.setFocusable(!1);return}n.setFocusable(!0),n.show(),process.platform===`darwin`&&a.app.focus({steal:!0}),n.focus(),n.webContents.focus(),this.windowManager.sendMessageToWebContents(n.webContents,{type:`avatar-overlay-keyboard-interaction-ready`})',
+    replacement:
+      'this.keyboardInteractive=t;if(this.applyPointerInteractivityPolicy(),!t){process.platform!==`linux`&&n.setFocusable(!1);return}n.setFocusable(!0),n.show(),(process.platform===`darwin`||process.platform===`linux`)&&a.app.focus({steal:!0}),n.focus(),n.webContents.focus(),this.windowManager.sendMessageToWebContents(n.webContents,{type:`avatar-overlay-keyboard-interaction-ready`})',
+  },
 ];
 const mainLinuxAvatarOverlayKeyboardFocusPatchMarker =
   'this.keyboardInteractive=t;if(this.applyPointerInteractivityPolicy()';
@@ -451,15 +635,39 @@ const mainLinuxAvatarOverlayAvailabilityPatchAlternatives = [
     replacement:
       'function me(e,{env:t=process.env,platform:n=process.platform}={}){let r=n===`linux`?{...e,avatarOverlay:!0}:e;return n!==`win32`||t.CODEX_ELECTRON_ENABLE_WINDOWS_COMPUTER_USE!==`1`?r:{...r,computerUse:!0,computerUseNodeRepl:!0}}',
   },
+  {
+    target:
+      'function Se(e,{buildFlavor:t=n.j.resolve(),env:r=m.default.env,platform:i=m.default.platform}={}){let a=i===`win32`&&r.CODEX_ELECTRON_ENABLE_WINDOWS_COMPUTER_USE===`1`?{...e,computerUse:!0,computerUseNodeRepl:!0}:e,o=t===n.j.Dev?Ce(r):null;return o==null?a:{...a,...o}}',
+    replacement:
+      'function Se(e,{buildFlavor:t=n.j.resolve(),env:r=m.default.env,platform:i=m.default.platform}={}){let a=i===`linux`?{...e,avatarOverlay:!0}:e,o=i===`win32`&&r.CODEX_ELECTRON_ENABLE_WINDOWS_COMPUTER_USE===`1`?{...a,computerUse:!0,computerUseNodeRepl:!0}:a,s=t===n.j.Dev?Ce(r):null;return s==null?o:{...o,...s}}',
+  },
+  {
+    target:
+      'function We(e,{buildFlavor:t=r.N.resolve(),env:n=h.default.env,platform:i=h.default.platform}={}){let a=i===`win32`&&n.CODEX_ELECTRON_ENABLE_WINDOWS_COMPUTER_USE===`1`?{...e,computerUse:!0,computerUseNodeRepl:!0}:e,o=t===r.N.Dev?Ge(n):null;return o==null?{...a,deviceAttestation:xe({platform:i})}:{...a,...o,deviceAttestation:xe({platform:i})}}',
+    replacement:
+      'function We(e,{buildFlavor:t=r.N.resolve(),env:n=h.default.env,platform:i=h.default.platform}={}){let a=i===`linux`?{...e,avatarOverlay:!0}:e,o=i===`win32`&&n.CODEX_ELECTRON_ENABLE_WINDOWS_COMPUTER_USE===`1`?{...a,computerUse:!0,computerUseNodeRepl:!0}:a,s=t===r.N.Dev?Ge(n):null;return s==null?{...o,deviceAttestation:xe({platform:i})}:{...o,...s,deviceAttestation:xe({platform:i})}}',
+  },
 ];
 const mainLinuxAvatarOverlayAvailabilityPatchMarker =
-  'n===`linux`?{...e,avatarOverlay:!0}:e';
+  '===`linux`?{...e,avatarOverlay:!0}:e';
 const avatarOverlayDirectMascotDragPatchAlternatives = [
   {
     target:
       'J=e=>{e.button!==0||!(e.target instanceof Element)||e.target.closest(`.no-drag`)!=null||(e.preventDefault(),e.currentTarget.setPointerCapture?.(e.pointerId),P.current={startedOnMascot:e.target.closest(`[data-avatar-mascot="true"]`)!=null,hasMoved:!1,pointerId:e.pointerId,samples:[V(e)],screenX:e.screenX,screenY:e.screenY},f.dispatchMessage(`avatar-overlay-drag-start`,{pointerWindowX:e.clientX,pointerWindowY:e.clientY}),h(!0),s(null))}',
     replacement:
       'J=e=>{if(e.button!==0||!(e.target instanceof Element)||e.target.closest(`.no-drag`)!=null)return;if(e.target.closest(`[data-avatar-mascot="true"]`)==null)return;e.preventDefault(),e.currentTarget.setPointerCapture?.(e.pointerId),P.current={startedOnMascot:!0,hasMoved:!1,pointerId:e.pointerId,samples:[V(e)],screenX:e.screenX,screenY:e.screenY},f.dispatchMessage(`avatar-overlay-drag-start`,{pointerWindowX:e.clientX,pointerWindowY:e.clientY}),h(!0),s(null)}',
+  },
+  {
+    target:
+      'et=e=>{e.button!==0||!(e.target instanceof Element)||e.target.closest(`.no-drag`)!=null||(e.preventDefault(),e.currentTarget.setPointerCapture?.(e.pointerId),Ce.current={startedOnMascot:e.target.closest(`[data-avatar-mascot="true"]`)!=null,hasMoved:!1,pointerId:e.pointerId,samples:[be(e)],screenX:e.screenX,screenY:e.screenY},w.dispatchMessage(`avatar-overlay-drag-start`,{pointerWindowX:e.clientX,pointerWindowY:e.clientY}),k(!0),x(null))}',
+    replacement:
+      'et=e=>{if(e.button!==0||!(e.target instanceof Element)||e.target.closest(`.no-drag`)!=null)return;if(e.target.closest(`[data-avatar-mascot="true"]`)==null)return;e.preventDefault(),e.currentTarget.setPointerCapture?.(e.pointerId),Ce.current={startedOnMascot:!0,hasMoved:!1,pointerId:e.pointerId,samples:[be(e)],screenX:e.screenX,screenY:e.screenY},w.dispatchMessage(`avatar-overlay-drag-start`,{pointerWindowX:e.clientX,pointerWindowY:e.clientY}),k(!0),x(null)}',
+  },
+  {
+    target:
+      'ot=e=>{e.button!==0||!(e.target instanceof Element)||e.target.closest(`.no-drag`)!=null||(e.preventDefault(),e.currentTarget.setPointerCapture?.(e.pointerId),ke.current={startedOnMascot:e.target.closest(`[data-avatar-mascot="true"]`)!=null,hasMoved:!1,pointerId:e.pointerId,samples:[U(e)],screenX:e.screenX,screenY:e.screenY},y.dispatchMessage(`avatar-overlay-drag-start`,{pointerWindowX:e.clientX,pointerWindowY:e.clientY}),A(!0),E(null))}',
+    replacement:
+      'ot=e=>{if(e.button!==0||!(e.target instanceof Element)||e.target.closest(`.no-drag`)!=null)return;if(e.target.closest(`[data-avatar-mascot="true"]`)==null)return;e.preventDefault(),e.currentTarget.setPointerCapture?.(e.pointerId),ke.current={startedOnMascot:!0,hasMoved:!1,pointerId:e.pointerId,samples:[U(e)],screenX:e.screenX,screenY:e.screenY},y.dispatchMessage(`avatar-overlay-drag-start`,{pointerWindowX:e.clientX,pointerWindowY:e.clientY}),A(!0),E(null)}',
   },
 ];
 const avatarOverlayDirectMascotDragPatchMarker =
@@ -468,6 +676,24 @@ const avatarOverlayLargeActivityTrayLayoutPatchTarget =
   'Ze={mascot:{left:244,top:191,width:112,height:121},placement:`top-end`,tray:{left:80,top:56,width:276,height:131},viewport:{width:356,height:320}}';
 const avatarOverlayLargeActivityTrayLayoutPatchReplacement =
   'Ze={mascot:{left:244,top:191,width:112,height:121},placement:`top-end`,tray:{left:16,top:24,width:560,height:320},viewport:{width:600,height:460}}';
+const avatarOverlayLargeActivityTrayLayoutPatchAlternatives = [
+  {
+    target: avatarOverlayLargeActivityTrayLayoutPatchTarget,
+    replacement: avatarOverlayLargeActivityTrayLayoutPatchReplacement,
+  },
+  {
+    target:
+      'fn={mascot:{left:244,top:191,width:112,height:121},placement:`top-end`,tray:{left:80,top:56,width:276,height:131},viewport:{width:356,height:320}}',
+    replacement:
+      'fn={mascot:{left:244,top:191,width:112,height:121},placement:`top-end`,tray:{left:16,top:24,width:560,height:320},viewport:{width:600,height:460}}',
+  },
+  {
+    target:
+      'gn={mascot:{left:244,top:191,width:112,height:121},placement:`top-end`,tray:{left:80,top:56,width:276,height:131},viewport:{width:356,height:320}}',
+    replacement:
+      'gn={mascot:{left:244,top:191,width:112,height:121},placement:`top-end`,tray:{left:16,top:24,width:560,height:320},viewport:{width:600,height:460}}',
+  },
+];
 const avatarOverlayLargeActivityTrayLayoutPatchMarker =
   'tray:{left:16,top:24,width:560,height:320},viewport:{width:600,height:460}';
 const avatarOverlayLargeActivityTrayPaddingPatchTarget =
@@ -480,18 +706,60 @@ const avatarOverlayLargeActivityTrayWrapPatchTarget =
   'U?`whitespace-pre-wrap`:`line-clamp-2`';
 const avatarOverlayLargeActivityTrayWrapPatchReplacement =
   'U?`whitespace-pre-wrap`:`whitespace-pre-wrap`';
+const avatarOverlayLargeActivityTrayWrapPatchAlternatives = [
+  {
+    target: avatarOverlayLargeActivityTrayWrapPatchTarget,
+    replacement: avatarOverlayLargeActivityTrayWrapPatchReplacement,
+  },
+  {
+    target: 'I?`whitespace-pre-wrap`:b==null?`line-clamp-2`:void 0',
+    replacement: 'I?`whitespace-pre-wrap`:b==null?`whitespace-pre-wrap`:void 0',
+  },
+  {
+    target: 'F?`whitespace-pre-wrap`:x==null?`line-clamp-2`:void 0',
+    replacement: 'F?`whitespace-pre-wrap`:x==null?`whitespace-pre-wrap`:void 0',
+  },
+];
 const avatarOverlayLargeActivityTrayWrapPatchMarker =
-  'U?`whitespace-pre-wrap`:`whitespace-pre-wrap`';
+  '`whitespace-pre-wrap`:b==null?`whitespace-pre-wrap`:void 0';
 const avatarOverlayReadableActivityBodyHeightPatchTarget =
   'fe=2,$=2,pe=.035,me=32,he=512,ge=1';
 const avatarOverlayReadableActivityBodyHeightPatchReplacement =
   'fe=2,$=2,pe=.035,me=80,he=512,ge=1';
+const avatarOverlayReadableActivityBodyHeightPatchAlternatives = [
+  {
+    target: avatarOverlayReadableActivityBodyHeightPatchTarget,
+    replacement: avatarOverlayReadableActivityBodyHeightPatchReplacement,
+  },
+  {
+    target: '$=2,et=2,tt=.035,nt=32,rt=84,it=512,at=1',
+    replacement: '$=2,et=2,tt=.035,nt=80,rt=84,it=512,at=1',
+  },
+  {
+    target: 'at=2,Q=2,ot=.035,st=32,ct=84,lt=512,ut=1',
+    replacement: 'at=2,Q=2,ot=.035,st=80,ct=84,lt=512,ut=1',
+  },
+];
 const avatarOverlayReadableActivityBodyHeightPatchMarker =
-  'fe=2,$=2,pe=.035,me=80,he=512,ge=1';
+  'nt=80,rt=84,it=512';
 const avatarOverlayReadableActivityBodyMeasurementPatchTarget =
   'className:`text-size-chat-sm pointer-events-none invisible absolute inset-x-3 top-0 -z-10 leading-4 whitespace-pre-wrap`';
 const avatarOverlayReadableActivityBodyMeasurementPatchReplacement =
   'className:`text-size-chat-sm pointer-events-none invisible absolute inset-x-5 top-0 -z-10 leading-4 whitespace-pre-wrap`';
+const avatarOverlayReadableActivityBodyMeasurementPatchAlternatives = [
+  {
+    target: avatarOverlayReadableActivityBodyMeasurementPatchTarget,
+    replacement: avatarOverlayReadableActivityBodyMeasurementPatchReplacement,
+  },
+  {
+    target: 'className:v(`text-size-chat-sm mt-0.5 overflow-hidden leading-4 text-token-foreground`',
+    replacement: 'className:v(`text-size-chat-sm mt-0.5 overflow-hidden leading-4 text-token-foreground`',
+  },
+  {
+    target: 'className:h(`text-size-chat-sm mt-0.5 overflow-hidden leading-4 text-token-foreground`',
+    replacement: 'className:h(`text-size-chat-sm mt-0.5 overflow-hidden leading-4 text-token-foreground`',
+  },
+];
 const avatarOverlayReadableActivityBodyMeasurementPatchMarker =
   'invisible absolute inset-x-5 top-0 -z-10';
 const appServerSteerPatchTarget =
@@ -555,6 +823,50 @@ const webviewChatGptLoginPatchAlternatives = [
     replacement:
       'd(t=>t?.abortController===e?{...t,verificationUrl:n,userCode:a}:t),v.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});let s=await o;',
   },
+  {
+    target:
+      'let{authUrl:n,completion:r}=await ne({signal:e.signal});n&&_.dispatchMessage(`open-in-browser`,{url:n});let i=await r;',
+    replacement:
+      'let{authUrl:n,completion:r}=await ne({signal:e.signal});n&&_.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});let i=await r;',
+  },
+  {
+    target:
+      'let{authUrl:i,completion:a}=await ae({signal:e.signal});i&&p.dispatchMessage(`open-in-browser`,{url:i});let o=await a;',
+    replacement:
+      'let{authUrl:i,completion:a}=await ae({signal:e.signal});i&&p.dispatchMessage(`open-in-browser`,{url:i,useExternalBrowser:!0});let o=await a;',
+  },
+];
+const webviewChatGptDeviceCodePatchAlternatives = [
+  {
+    target:
+      'a(t=>t?.abortController===e?{...t,verificationUrl:r,userCode:i}:t),E.dispatchMessage(`open-in-browser`,{url:r});let s=await o;',
+    replacement:
+      'a(t=>t?.abortController===e?{...t,verificationUrl:r,userCode:i}:t),E.dispatchMessage(`open-in-browser`,{url:r,useExternalBrowser:!0});let s=await o;',
+  },
+  {
+    target:
+      'd(t=>t?.abortController===e?{...t,verificationUrl:n,userCode:a}:t),v.dispatchMessage(`open-in-browser`,{url:n});let s=await o;',
+    replacement:
+      'd(t=>t?.abortController===e?{...t,verificationUrl:n,userCode:a}:t),v.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});let s=await o;',
+  },
+  {
+    target:
+      'p(t=>t?.abortController===e?{...t,verificationUrl:n,userCode:r}:t),_.dispatchMessage(`open-in-browser`,{url:n});let s=await i;',
+    replacement:
+      'p(t=>t?.abortController===e?{...t,verificationUrl:n,userCode:r}:t),_.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});let s=await i;',
+  },
+  {
+    target:
+      'l(t=>t?.abortController===e?{...t,verificationUrl:i,userCode:a}:t),p.dispatchMessage(`open-in-browser`,{url:i});let s=await o;',
+    replacement:
+      'l(t=>t?.abortController===e?{...t,verificationUrl:i,userCode:a}:t),p.dispatchMessage(`open-in-browser`,{url:i,useExternalBrowser:!0});let s=await o;',
+  },
+  {
+    target:
+      'onOpenBrowser:()=>{let e=V.verificationUrl;e&&p.dispatchMessage(`open-in-browser`,{url:e})}',
+    replacement:
+      'onOpenBrowser:()=>{let e=V.verificationUrl;e&&p.dispatchMessage(`open-in-browser`,{url:e,useExternalBrowser:!0})}',
+  },
 ];
 const remoteChatGptLoginPatchAlternatives = [
   {
@@ -581,11 +893,31 @@ const remoteChatGptLoginPatchAlternatives = [
     replacement:
       'let{authUrl:n,completion:r}=await _(`login-with-chatgpt-for-host`,{abortController:t,hostId:e,useStreamlinedLogin:v}),i=ge({authUrl:n,useStreamlinedLogin:v});D.dispatchMessage(`open-in-browser`,{url:i,useExternalBrowser:!0});let a=await r;',
   },
+  {
+    target:
+      'let{authUrl:n,completion:r}=await at({hostId:e,signal:t.signal});B.dispatchMessage(`open-in-browser`,{url:n});let i=await r;',
+    replacement:
+      'let{authUrl:n,completion:r}=await at({hostId:e,signal:t.signal});B.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});let i=await r;',
+  },
+  {
+    target:
+      'let{authUrl:n,completion:r}=await st({hostId:e,signal:t.signal});F.dispatchMessage(`open-in-browser`,{url:n});let i=await r;',
+    replacement:
+      'let{authUrl:n,completion:r}=await st({hostId:e,signal:t.signal});F.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});let i=await r;',
+  },
 ];
 const settingsConnectionsVisibilityPatchAlternatives = [
   {
     target: 'case`connections`:return d===`electron`&&p&&!f;',
     replacement: 'case`connections`:return d===`electron`&&p;',
+  },
+  {
+    target: 'case`connections`:return d&&!u;',
+    replacement: 'case`connections`:return d;',
+  },
+  {
+    target: 'case`connections`:return f&&!d;',
+    replacement: 'case`connections`:return f;',
   },
 ];
 const pluginsPageAppConnectPatchAlternatives = [
@@ -609,6 +941,16 @@ const pluginsPageAppConnectPatchAlternatives = [
     replacement:
       'openInBrowser:e=>{A.dispatchMessage(`open-in-browser`,{url:e,useExternalBrowser:!0})}',
   },
+  {
+    target: 'openInBrowser:e=>{D.dispatchMessage(`open-in-browser`,{url:e})}',
+    replacement:
+      'openInBrowser:e=>{D.dispatchMessage(`open-in-browser`,{url:e,useExternalBrowser:!0})}',
+  },
+  {
+    target: 'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n});return}',
+    replacement:
+      'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});return}',
+  },
 ];
 const pluginsPageOpenInBrowserCallbackPatchAlternatives = [
   {
@@ -620,6 +962,21 @@ const pluginsPageOpenInBrowserCallbackPatchAlternatives = [
     target: 'openInBrowser:e=>{A.dispatchMessage(`open-in-browser`,{url:e})}',
     replacement:
       'openInBrowser:e=>{A.dispatchMessage(`open-in-browser`,{url:e,useExternalBrowser:!0})}',
+  },
+  {
+    target: 'openInBrowser:e=>{D.dispatchMessage(`open-in-browser`,{url:e})}',
+    replacement:
+      'openInBrowser:e=>{D.dispatchMessage(`open-in-browser`,{url:e,useExternalBrowser:!0})}',
+  },
+  {
+    target: 'onClick:()=>{S.dispatchMessage(`open-in-browser`,{url:e.url})}',
+    replacement:
+      'onClick:()=>{S.dispatchMessage(`open-in-browser`,{url:e.url,useExternalBrowser:!0})}',
+  },
+  {
+    target: 'o=e=>{e.preventDefault(),S.dispatchMessage(`open-in-browser`,{url:a})}',
+    replacement:
+      'o=e=>{e.preventDefault(),S.dispatchMessage(`open-in-browser`,{url:a,useExternalBrowser:!0})}',
   },
 ];
 const pluginsPageInstallUrlPatchAlternatives = [
@@ -633,6 +990,16 @@ const pluginsPageInstallUrlPatchAlternatives = [
     replacement:
       'if(!u&&s){A.dispatchMessage(`open-in-browser`,{url:s,useExternalBrowser:!0});return}',
   },
+  {
+    target: 'if(!f&&s){D.dispatchMessage(`open-in-browser`,{url:s});return}',
+    replacement:
+      'if(!f&&s){D.dispatchMessage(`open-in-browser`,{url:s,useExternalBrowser:!0});return}',
+  },
+  {
+    target: 'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n});return}',
+    replacement:
+      'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});return}',
+  },
 ];
 const pluginsPageResolvedUrlPatchAlternatives = [
   {
@@ -643,6 +1010,22 @@ const pluginsPageResolvedUrlPatchAlternatives = [
   {
     target: 'A.dispatchMessage(`open-in-browser`,{url:a})',
     replacement: 'A.dispatchMessage(`open-in-browser`,{url:a,useExternalBrowser:!0})',
+  },
+  {
+    target: 'D.dispatchMessage(`open-in-browser`,{url:a})',
+    replacement: 'D.dispatchMessage(`open-in-browser`,{url:a,useExternalBrowser:!0})',
+  },
+  {
+    target: 'D.dispatchMessage(`open-in-browser`,{url:e.url})',
+    replacement: 'D.dispatchMessage(`open-in-browser`,{url:e.url,useExternalBrowser:!0})',
+  },
+  {
+    target: 'S.dispatchMessage(`open-in-browser`,{url:e.url})',
+    replacement: 'S.dispatchMessage(`open-in-browser`,{url:e.url,useExternalBrowser:!0})',
+  },
+  {
+    target: 'S.dispatchMessage(`open-in-browser`,{url:a})',
+    replacement: 'S.dispatchMessage(`open-in-browser`,{url:a,useExternalBrowser:!0})',
   },
 ];
 const pluginsPageBrowserFallbackPatchAlternatives = [
@@ -655,6 +1038,16 @@ const pluginsPageBrowserFallbackPatchAlternatives = [
     target: 'case`browser-fallback`:D({appId:e.appId,status:`pending`});return;',
     replacement:
       'case`browser-fallback`:D({appId:e.appId,status:`pending`}),s&&A.dispatchMessage(`open-in-browser`,{url:s,useExternalBrowser:!0});return;',
+  },
+  {
+    target: 'case`browser-fallback`:w({appId:e.appId,status:`pending`});return;',
+    replacement:
+      'case`browser-fallback`:w({appId:e.appId,status:`pending`}),s&&D.dispatchMessage(`open-in-browser`,{url:s,useExternalBrowser:!0});return;',
+  },
+  {
+    target: 'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n});return}',
+    replacement:
+      'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});return}',
   },
 ];
 const pluginsPageLinuxWindowsMenuPatchAlternatives = [
@@ -670,6 +1063,18 @@ const pluginsPageLinuxWindowsMenuPatchAlternatives = [
     replacement:
       'function Gt(){let{platform:e}=Pe();return(e===`windows`||e===`linux`)&&window.electronBridge?.showApplicationMenu!=null}',
   },
+  {
+    target:
+      'function Kn(){let{platform:e}=Ze();return e===`windows`&&window.electronBridge?.showApplicationMenu!=null}',
+    replacement:
+      'function Kn(){let{platform:e}=Ze();return(e===`windows`||e===`linux`)&&window.electronBridge?.showApplicationMenu!=null}',
+  },
+  {
+    target:
+      'function wn(){return ut()&&window.electronBridge?.showApplicationMenu!=null}',
+    replacement:
+      'function wn(){let{platform:e}=$e();return(e===`windows`||e===`linux`)&&window.electronBridge?.showApplicationMenu!=null}',
+  },
 ];
 const pluginsPageLinuxWindowsMenuPatchMarker =
   'return(e===`windows`||e===`linux`)&&window.electronBridge?.showApplicationMenu!=null';
@@ -683,6 +1088,21 @@ const pluginCardsAppConnectPatchAlternatives = [
     target: 'openInBrowser:e=>{A.dispatchMessage(`open-in-browser`,{url:e})}',
     replacement:
       'openInBrowser:e=>{A.dispatchMessage(`open-in-browser`,{url:e,useExternalBrowser:!0})}',
+  },
+  {
+    target: 'openInBrowser:e=>{D.dispatchMessage(`open-in-browser`,{url:e})}',
+    replacement:
+      'openInBrowser:e=>{D.dispatchMessage(`open-in-browser`,{url:e,useExternalBrowser:!0})}',
+  },
+  {
+    target: 'onClick:()=>{S.dispatchMessage(`open-in-browser`,{url:e.url})}',
+    replacement:
+      'onClick:()=>{S.dispatchMessage(`open-in-browser`,{url:e.url,useExternalBrowser:!0})}',
+  },
+  {
+    target: 'o=e=>{e.preventDefault(),S.dispatchMessage(`open-in-browser`,{url:a})}',
+    replacement:
+      'o=e=>{e.preventDefault(),S.dispatchMessage(`open-in-browser`,{url:a,useExternalBrowser:!0})}',
   },
 ];
 const pluginCardsInstallUrlOpenPatchAlternatives = [
@@ -701,6 +1121,16 @@ const pluginCardsInstallUrlOpenPatchAlternatives = [
     replacement:
       'if(!u&&s){A.dispatchMessage(`open-in-browser`,{url:s,useExternalBrowser:!0});return}',
   },
+  {
+    target: 'if(!f&&s){D.dispatchMessage(`open-in-browser`,{url:s});return}',
+    replacement:
+      'if(!f&&s){D.dispatchMessage(`open-in-browser`,{url:s,useExternalBrowser:!0});return}',
+  },
+  {
+    target: 'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n});return}',
+    replacement:
+      'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});return}',
+  },
 ];
 const pluginCardsBrowserFallbackPatchAlternatives = [
   {
@@ -712,6 +1142,16 @@ const pluginCardsBrowserFallbackPatchAlternatives = [
     target: 'case`browser-fallback`:D({appId:e.appId,status:`pending`});return;',
     replacement:
       'case`browser-fallback`:D({appId:e.appId,status:`pending`}),s&&A.dispatchMessage(`open-in-browser`,{url:s,useExternalBrowser:!0});return;',
+  },
+  {
+    target: 'case`browser-fallback`:w({appId:e.appId,status:`pending`});return;',
+    replacement:
+      'case`browser-fallback`:w({appId:e.appId,status:`pending`}),s&&D.dispatchMessage(`open-in-browser`,{url:s,useExternalBrowser:!0});return;',
+  },
+  {
+    target: 'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n});return}',
+    replacement:
+      'if(!h&&n){S.dispatchMessage(`open-in-browser`,{url:n,useExternalBrowser:!0});return}',
   },
 ];
 const rendererBrowserPaneAvailabilityPatches = [
@@ -814,6 +1254,18 @@ const rendererUndoUnifiedDiffPreferencePatchAlternatives = [
     replacement:
       'C=[];if((e.patchBatches==null||e.patchBatches.length===1)&&e.unifiedDiff.length>0&&a!=null)C.push({cwd:a,diff:e.unifiedDiff});else for(let t of e.patchBatches??[]){let e=t.cwd??a,n=m?.origins.find(t=>t.dir===e)?.root??null,r=rf(t.changes,e,n);e==null||r.length===0||C.push({cwd:e,diff:r})}',
   },
+  {
+    target:
+      'C=[];for(let t of e.patchBatches??[]){let e=t.cwd??i,n=f?.origins.find(t=>t.dir===e)?.root??null,r=ve(t.changes,e,n);e==null||r.length===0||C.push({cwd:e,diff:r})}C.length===0&&e.patchBatches==null&&e.unifiedDiff.length>0&&i!=null&&C.push({cwd:i,diff:e.unifiedDiff});',
+    replacement:
+      'C=[];if((e.patchBatches==null||e.patchBatches.length===1)&&e.unifiedDiff.length>0&&i!=null)C.push({cwd:i,diff:e.unifiedDiff});else for(let t of e.patchBatches??[]){let e=t.cwd??i,n=f?.origins.find(t=>t.dir===e)?.root??null,r=ve(t.changes,e,n);e==null||r.length===0||C.push({cwd:e,diff:r})}',
+  },
+  {
+    target:
+      'w=[];for(let t of e.patchBatches??[]){let e=t.cwd??i,n=p?.origins.find(t=>t.dir===e)?.root??null,r=xe(t.changes,e,n);e==null||r.length===0||w.push({cwd:e,diff:r,gitRoot:n})}w.length===0&&e.patchBatches==null&&e.unifiedDiff.length>0&&i!=null&&w.push({cwd:i,diff:e.unifiedDiff,gitRoot:null});',
+    replacement:
+      'w=[];if((e.patchBatches==null||e.patchBatches.length===1)&&e.unifiedDiff.length>0&&i!=null)w.push({cwd:i,diff:e.unifiedDiff,gitRoot:null});else for(let t of e.patchBatches??[]){let e=t.cwd??i,n=p?.origins.find(t=>t.dir===e)?.root??null,r=xe(t.changes,e,n);e==null||r.length===0||w.push({cwd:e,diff:r,gitRoot:n})}',
+  },
 ];
 const rendererGoalsDefaultFeatureOverridePatchMarker = '`tool_suggest`,`goals`,kr';
 const rendererGoalsDefaultFeatureOverridePatchAlternatives = [
@@ -881,9 +1333,95 @@ const modelSettingsPersistNewBundleReplacement =
 const modelSettingsPersistCurrentBundleTarget =
   'await Wt(`set-default-model-config-for-host`,{hostId:r,model:e,reasoningEffort:n,profile:c.profile}),await v(),await t.query.fetch(bs,{hostId:r,cwd:s})';
 const modelSettingsPersistCurrentBundleReplacement =
-  'let P=c.profile?`profiles.${c.profile}.`:``;await Wt(`batch-write-config-value`,{hostId:r,edits:[{keyPath:`${P}model`,value:e,mergeStrategy:`upsert`},{keyPath:`${P}model_reasoning_effort`,value:n,mergeStrategy:`upsert`}],filePath:M??null,expectedVersion:null}),await v(),await t.query.fetch(bs,{hostId:r,cwd:s})';
+  'let P=c.profile?`profiles.${c.profile}.`:`` ,Q=q??null,ee=[{keyPath:`${P}model`,value:e,mergeStrategy:`upsert`},{keyPath:`${P}model_reasoning_effort`,value:n,mergeStrategy:`upsert`}];Q!=null&&ee.push({keyPath:`${P}model_provider`,value:Q,mergeStrategy:`upsert`});await Wt(`batch-write-config-value`,{hostId:r,edits:ee,filePath:M??null,expectedVersion:null}),await v(),await t.query.fetch(bs,{hostId:r,cwd:s})';
+const modelSettingsPersistMay2026BundleTarget =
+  'n.setQueryData(o,t=>t==null?t:Object.assign(structuredClone(t),{model:e,model_reasoning_effort:r})),await ot(`set-default-model-config-for-host`,{hostId:i,model:e,reasoningEffort:r,profile:l.profile}),await v(),await t.query.fetch(Bc,{hostId:i,cwd:c})';
+const modelSettingsPersistMay2026BundleReplacement =
+  'n.setQueryData(o,t=>t==null?t:Object.assign(structuredClone(t),{model:e,model_reasoning_effort:r,...q!=null?{model_provider:q}:{}}));let P=l.profile?`profiles.${l.profile}.`:`` ,Q=[{keyPath:`${P}model`,value:e,mergeStrategy:`upsert`},{keyPath:`${P}model_reasoning_effort`,value:r,mergeStrategy:`upsert`}];q!=null&&Q.push({keyPath:`${P}model_provider`,value:q,mergeStrategy:`upsert`});await ot(`batch-write-config-value`,{hostId:i,edits:Q,filePath:null,expectedVersion:null}),await v(),await t.query.fetch(Bc,{hostId:i,cwd:c})';
+const modelSettingsPersistJune2026BundleTarget =
+  'n.setQueryData(s,t=>t==null?t:Object.assign(structuredClone(t),{model:e,model_reasoning_effort:r})),await c(`set-default-model-config-for-host`,{hostId:i,model:e,reasoningEffort:r,profile:g.profile}),await A(),await t.query.fetch(F,{hostId:i,cwd:m})';
+const modelSettingsPersistJune2026BundleReplacement =
+  'n.setQueryData(s,t=>t==null?t:Object.assign(structuredClone(t),{model:e,model_reasoning_effort:r,...q!=null?{model_provider:q}:{}}));let P=g.profile?`profiles.${g.profile}.`:`` ,Q=[{keyPath:`${P}model`,value:e,mergeStrategy:`upsert`},{keyPath:`${P}model_reasoning_effort`,value:r,mergeStrategy:`upsert`}];q!=null&&Q.push({keyPath:`${P}model_provider`,value:q,mergeStrategy:`upsert`});await c(`batch-write-config-value`,{hostId:i,edits:Q,filePath:null,expectedVersion:null}),await A(),await t.query.fetch(F,{hostId:i,cwd:m})';
+const modelSettingsPersistJune2026DmgBundleTarget =
+  'n.setQueryData(a,t=>t==null?t:Object.assign(structuredClone(t),{model:e,model_reasoning_effort:r})),await o(`set-default-model-config-for-host`,{hostId:i,model:e,reasoningEffort:r,profile:h.profile}),await A(),await t.query.fetch(F,{hostId:i,cwd:m})';
+const modelSettingsPersistJune2026DmgBundleReplacement =
+  'n.setQueryData(a,t=>t==null?t:Object.assign(structuredClone(t),{model:e,model_reasoning_effort:r,...q!=null?{model_provider:q}:{}}));let P=h.profile?`profiles.${h.profile}.`:`` ,Q=[{keyPath:`${P}model`,value:e,mergeStrategy:`upsert`},{keyPath:`${P}model_reasoning_effort`,value:r,mergeStrategy:`upsert`}];q!=null&&Q.push({keyPath:`${P}model_provider`,value:q,mergeStrategy:`upsert`});await o(`batch-write-config-value`,{hostId:i,edits:Q,filePath:null,expectedVersion:null}),await A(),await t.query.fetch(F,{hostId:i,cwd:m})';
 const modelSettingsCurrentBundleConfigPathTarget = 'v=Cwe({hostId:r,cwd:s}),y=';
 const modelSettingsCurrentBundleConfigPathReplacement = 'v=Cwe({hostId:r,cwd:s}),M=Y9(r).configPath,y=';
+const modelSettingsProviderMetadataPatchAlternatives = [
+  {
+    target: 'h={...p,profile:c.profile,isLoading:m}',
+    replacement:
+      'h={...p,profile:c.profile,modelProvider:c.model_provider??null,modelProviders:c.model_providers??null,profiles:c.profiles??null,isLoading:m}',
+  },
+  {
+    target: 'M={...D,profile:k,isLoading:j}',
+    replacement:
+      'M={...D,profile:k,modelProvider:u.model_provider??null,modelProviders:u.model_providers??null,profiles:u.profiles??null,isLoading:j}',
+  },
+];
+const modelSettingsProviderMetadataPatchMarker = 'modelProvider:c.model_provider??null';
+const modelSettingsProviderSetterSignaturePatchAlternatives = [
+  {
+    target: 'setModelAndReasoningEffort:(0,J.useCallback)(async(e,r)=>{',
+    replacement: 'setModelAndReasoningEffort:(0,J.useCallback)(async(e,r,q=null)=>{',
+  },
+  {
+    target: 'setModelAndReasoningEffort:(0,H.useCallback)(async(e,r)=>{',
+    replacement: 'setModelAndReasoningEffort:(0,H.useCallback)(async(e,r,q=null)=>{',
+  },
+];
+const modelSettingsProviderSetterSignaturePatchMarker = 'async(e,r,q=null)=>';
+const modelSettingsConversationProviderMetadataPatchAlternatives = [
+  {
+    target:
+      '_=d?{model:m??l.model,reasoningEffort:f?.settings.reasoning_effort??null,profile:l.profile,isLoading:l.isLoading&&m==null}:h?u:l',
+    replacement:
+      '_=d?{...l,model:m??l.model,reasoningEffort:f?.settings.reasoning_effort??null,profile:l.profile,isLoading:l.isLoading&&m==null}:h?u:l',
+  },
+  {
+    target:
+      'k=b?{model:C??g.model,reasoningEffort:x?.settings.reasoning_effort??null,profile:g.profile,isLoading:g.isLoading&&C==null}:w?y:g',
+    replacement:
+      'k=b?{...g,model:C??g.model,reasoningEffort:x?.settings.reasoning_effort??null,profile:g.profile,isLoading:g.isLoading&&C==null}:w?y:g',
+  },
+  {
+    target:
+      'k=y?{model:C??h.model,reasoningEffort:b?.settings.reasoning_effort??null,profile:h.profile,isLoading:h.isLoading&&C==null}:w?v:h',
+    replacement:
+      'k=y?{...h,model:C??h.model,reasoningEffort:b?.settings.reasoning_effort??null,profile:h.profile,isLoading:h.isLoading&&C==null}:w?v:h',
+  },
+];
+const modelSettingsConversationProviderMetadataPatchMarker =
+  '_=d?{...l,model:m??l.model';
+const composerRemoveGlmInjectionPatchPattern =
+  /,OR=new Set\(\[`gpt-5\.5`,`gpt-5\.4`\]\);function GLMRelayModels\(e\)\{let t=\{model:`glm-5\.1`,displayName:`GLM 5\.1`,description:`Z\.ai GLM 5\.1 via GLM relay\.`,supportedReasoningEfforts:\[\{reasoningEffort:`none`,description:`Relay default`\}\],defaultReasoningEffort:`none`\};return e==null\?\[t\]:e\.some\(e=>e\?\.model===t\.model\)\?e:\[\.\.\.e,t\]\}/;
+const composerRemoveGlmInjectionPatchReplacement = ',OR=new Set([`gpt-5.5`,`gpt-5.4`]);';
+const composerRemoveGlmInjectionPatchMarker = 'function GLMRelayModels';
+const composerProviderSwitcherFunctionPatchTarget = 'function jR(e){let t=(0,$.c)(17),';
+const composerProviderSwitcherFunctionPatchReplacement =
+  'function CodexProviderObject(e){return e!=null&&typeof e===`object`&&!Array.isArray(e)}function CodexProviderOptions(e){let t=[{id:`openai`,name:`OpenAI`,model:`gpt-5.5`,reasoningEffort:`medium`}],n=e?.modelProviders,r=e?.profiles;if(CodexProviderObject(n))for(let[i,a]of Object.entries(n)){if(i===`openai`)continue;let o=null;if(CodexProviderObject(r))for(let e of Object.values(r))if(CodexProviderObject(e)&&e.model_provider===i&&typeof e.model==`string`&&e.model.length>0){o=e;break}let s=o?.model??(e?.modelProvider===i?e?.model:null);if(typeof s!=`string`||s.length===0)continue;let c=CodexProviderObject(a)&&typeof a.name==`string`&&a.name.length>0?a.name:i;t.push({id:i,name:c,model:s,reasoningEffort:o?.model_reasoning_effort??`none`})}return t}function CodexProviderSwitcher(e){let t=(0,$.c)(9),{modelSettings:n,setModelAndReasoningEffort:r,onSelectComplete:i}=e,a=CodexProviderOptions(n),o=n.modelProvider??`openai`;if(a.length<=1)return null;let s;t[0]===Symbol.for(`react.memo_cache_sentinel`)?(s=(0,Q.jsx)(Pc.Title,{children:(0,Q.jsx)(Y,{id:`composer.intelligenceDropdown.provider.title`,defaultMessage:`Provider`,description:`Header label above model provider options in the intelligence dropdown`})}),t[0]=s):s=t[0];let c;t[1]!==a||t[2]!==o||t[3]!==r||t[4]!==i?(c=a.map(e=>{let t=e.id===o;return(0,Q.jsx)(Pc.Item,{RightIcon:t?hl:void 0,onSelect:async()=>{await r(e.model,e.reasoningEffort,e.id),i()},children:e.name},e.id)}),t[1]=a,t[2]=o,t[3]=r,t[4]=i,t[5]=c):c=t[5];let l;t[6]!==s||t[7]!==c?(l=(0,Q.jsxs)(Pc.FlyoutSubmenuItem,{label:(0,Q.jsx)(Y,{id:`composer.intelligenceDropdown.provider.label`,defaultMessage:`Provider`,description:`Submenu label for model provider choices in the intelligence dropdown`}),contentClassName:`min-w-[200px]`,children:[s,c]}),t[6]=s,t[7]=c,t[8]=l):l=t[8];return l}function jR(e){let t=(0,$.c)(17),';
+const composerProviderSwitcherFunctionPatchMarker = 'function CodexProviderSwitcher';
+const composerCacheSizePatchTarget = 'function AR(e){let t=(0,$.c)(76),';
+const composerCacheSizePatchReplacement = 'function AR(e){let t=(0,$.c)(92),';
+const composerProviderSwitcherInsertTarget =
+  'let me;t[58]!==V||t[59]!==_||t[60]!==N||t[61]!==m.isLoading||t[62]!==h?(me=_?(0,Q.jsx)(FR,{selectedServiceTier:N,isLoading:m.isLoading,setServiceTier:h,onSelectComplete:V}):null,t[58]=V,t[59]=_,t[60]=N,t[61]=m.isLoading,t[62]=h,t[63]=me):me=t[63];let he;';
+const composerProviderSwitcherInsertReplacement =
+  'let xe;t[76]!==V||t[77]!==f||t[78]!==p?(xe=(0,Q.jsx)(CodexProviderSwitcher,{modelSettings:f,setModelAndReasoningEffort:p,onSelectComplete:V}),t[76]=V,t[77]=f,t[78]=p,t[79]=xe):xe=t[79];let me;t[58]!==V||t[59]!==_||t[60]!==N||t[61]!==m.isLoading||t[62]!==h?(me=_?(0,Q.jsx)(FR,{selectedServiceTier:N,isLoading:m.isLoading,setServiceTier:h,onSelectComplete:V}):null,t[58]=V,t[59]=_,t[60]=N,t[61]=m.isLoading,t[62]=h,t[63]=me):me=t[63];let he;';
+const composerProviderSwitcherReturnTarget =
+  'return t[64]!==ee||t[65]!==u||t[66]!==y||t[67]!==b||t[68]!==te||t[69]!==q||t[70]!==oe||t[71]!==se||t[72]!==le||t[73]!==pe||t[74]!==me?(he=(0,Q.jsxs)(ee,{side:`top`,open:y,disabled:u,onOpenChange:b,onCloseAutoFocus:te,onEscapeKeyDown:q,contentWidth:`menuNarrow`,triggerButton:oe,children:[se,le,ue,pe,me]}),t[64]=ee,t[65]=u,t[66]=y,t[67]=b,t[68]=te,t[69]=q,t[70]=oe,t[71]=se,t[72]=le,t[73]=pe,t[74]=me,t[75]=he):he=t[75],he}function jR';
+const composerProviderSwitcherReturnReplacement =
+  'return t[80]!==ee||t[81]!==u||t[82]!==y||t[83]!==b||t[84]!==te||t[85]!==q||t[86]!==oe||t[87]!==se||t[88]!==le||t[89]!==xe||t[90]!==pe||t[91]!==me?(he=(0,Q.jsxs)(ee,{side:`top`,open:y,disabled:u,onOpenChange:b,onCloseAutoFocus:te,onEscapeKeyDown:q,contentWidth:`menuNarrow`,triggerButton:oe,children:[se,le,ue,xe,pe,me]}),t[80]=ee,t[81]=u,t[82]=y,t[83]=b,t[84]=te,t[85]=q,t[86]=oe,t[87]=se,t[88]=le,t[89]=xe,t[90]=pe,t[91]=me,t[92]=he):he=t[92],he}function jR';
+const composerProviderSwitcherPatchMarker = 'children:[se,le,ue,xe,pe,me]';
+const composerProviderSwitcherJune2026FunctionPatchTarget =
+  'function Np(e){let t=(0,$.c)(137),';
+const composerProviderSwitcherJune2026FunctionPatchReplacement =
+  'function CodexProviderObject(e){return e!=null&&typeof e===`object`&&!Array.isArray(e)}function CodexProviderOptions(e){let t=[{id:`openai`,name:`OpenAI`,model:`gpt-5.5`,reasoningEffort:`medium`}],n=e?.modelProviders,r=e?.profiles;if(CodexProviderObject(n))for(let[i,a]of Object.entries(n)){if(i===`openai`)continue;let o=null;if(CodexProviderObject(r))for(let e of Object.values(r))if(CodexProviderObject(e)&&e.model_provider===i&&typeof e.model==`string`&&e.model.length>0){o=e;break}let s=o?.model??(e?.modelProvider===i?e?.model:null);if(typeof s!=`string`||s.length===0)continue;let c=CodexProviderObject(a)&&typeof a.name==`string`&&a.name.length>0?a.name:i;t.push({id:i,name:c,model:s,reasoningEffort:o?.model_reasoning_effort??`none`})}return t}function CodexProviderSwitcher(e){let t=(0,$.c)(9),{modelSettings:n,setModelAndReasoningEffort:r,onSelectComplete:i}=e,a=CodexProviderOptions(n),o=n.modelProvider??`openai`;if(a.length<=1)return null;let s;t[0]===Symbol.for(`react.memo_cache_sentinel`)?(s=(0,Q.jsx)(Na.Title,{children:(0,Q.jsx)(Y,{id:`composer.intelligenceDropdown.provider.title`,defaultMessage:`Provider`,description:`Header label above model provider options in the intelligence dropdown`})}),t[0]=s):s=t[0];let c;t[1]!==a||t[2]!==o||t[3]!==r||t[4]!==i?(c=a.map(e=>{let t=e.id===o;return(0,Q.jsx)(Na.Item,{RightIcon:t?Yi:void 0,onSelect:async()=>{await r(e.model,e.reasoningEffort,e.id),i()},children:e.name},e.id)}),t[1]=a,t[2]=o,t[3]=r,t[4]=i,t[5]=c):c=t[5];let l;t[6]!==s||t[7]!==c?(l=(0,Q.jsxs)(Na.FlyoutSubmenuItem,{label:(0,Q.jsx)(Y,{id:`composer.intelligenceDropdown.provider.label`,defaultMessage:`Provider`,description:`Submenu label for model provider choices in the intelligence dropdown`}),contentClassName:`min-w-[200px]`,children:[s,c]}),t[6]=s,t[7]=c,t[8]=l):l=t[8];return l}function Np(e){let t=(0,$.c)(142),';
+const composerProviderSwitcherJune2026ReturnPatchTarget =
+  'let Me;return t[129]!==b||t[130]!==S||t[131]!==_e||t[132]!==we||t[133]!==Ee||t[134]!==Ae||t[135]!==je?(Me=(0,Q.jsxs)(Pa,{side:`top`,open:b,onOpenChange:S,onCloseAutoFocus:_e,onEscapeKeyDown:ve,contentWidth:`menuNarrow`,triggerButton:we,children:[Te,Ee,Ae,je]}),t[129]=b,t[130]=S,t[131]=_e,t[132]=we,t[133]=Ee,t[134]=Ae,t[135]=je,t[136]=Me):Me=t[136],Me}function Pp';
+const composerProviderSwitcherJune2026ReturnPatchReplacement =
+  'let Be;t[137]!==V||t[138]!==d||t[139]!==f?(Be=(0,Q.jsx)(CodexProviderSwitcher,{modelSettings:d,setModelAndReasoningEffort:f,onSelectComplete:V}),t[137]=V,t[138]=d,t[139]=f,t[140]=Be):Be=t[140];let Me;return t[129]!==b||t[130]!==S||t[131]!==_e||t[132]!==we||t[133]!==Ee||t[134]!==Ae||t[135]!==je||t[140]!==Be?(Me=(0,Q.jsxs)(Pa,{side:`top`,open:b,onOpenChange:S,onCloseAutoFocus:_e,onEscapeKeyDown:ve,contentWidth:`menuNarrow`,triggerButton:we,children:[Te,Ee,Be,Ae,je]}),t[129]=b,t[130]=S,t[131]=_e,t[132]=we,t[133]=Ee,t[134]=Ae,t[135]=je,t[141]=Me):Me=t[141],Me}function Pp';
+const composerProviderSwitcherJune2026PatchMarker = 'children:[Te,Ee,Be,Ae,je]';
 const mainLinuxOpenTargetsPatchTarget =
   'async function jc(e,t,n){let r=Zs(t,n),i=Ac(e)??kc();if(i){if(await ho(`open`,[`-a`,i,t]),!n)return;let e=G(`zed`);if(e)try{await ho(e,r)}catch{}return}await ho(e,r)}var Mc=[uc,fc,cc,ms,Go,Qs,Ec,hc,Uo,Es,tc,vs,qo,Cs,fs,_c,Os,Ss,mc,xc,Ps,Fs,Is,Ls,Rs,zs,Bs,Vs,ic],Nc=e.mr(`open-in-targets`);';
 const mainLinuxOpenTargetsPatchReplacement =
@@ -922,6 +1460,18 @@ const mainLinuxOpenTargetsPatchAlternatives = [
       'var Hg={id:`zed`,platforms:{darwin:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:Ug,args:pg,open:async({command:e,path:t,location:n})=>{await qg(e,t,n)}},win32:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:Wg,args:pg}}};function Ug(){return K(`zed`)??hm([`/Applications/Zed.app/Contents/MacOS/zed`,`/Applications/Zed Preview.app/Contents/MacOS/zed`,`/Applications/Zed Nightly.app/Contents/MacOS/zed`])??gm(`Zed`,`zed`)}function Wg(){let e=K(`zed.exe`)??K(`zed`);return e?Rm(e):Lm([[`Zed`,`Zed.exe`]])}function Gg(){return _m(`Zed`)??hm([`/Applications/Zed.app`,`/Applications/Zed Preview.app`,`/Applications/Zed Nightly.app`])}function Kg(e){let t=e.indexOf(`.app/Contents/MacOS/`);return t===-1?null:e.slice(0,t+4)}async function qg(e,t,n){let r=pg(t,n),i=Kg(e)??Gg();if(i){if(await km(`open`,[`-a`,i,t]),!n)return;let e=K(`zed`);if(e)try{await km(e,r)}catch{}return}await km(e,r)}var Jg=[Eg,Og,wg,kh,oh,Nh,mg,Hg,jg,ih,Hh,_g,Ph,ch,zh,Dh,Ng,Wh,Rh,Ag,Lg,Xh,Zh,Qh,$h,eg,tg,ng,rg,bg],Yg=t.Pr(`open-in-targets`);',
     replacement:
       'var Hg={id:`zed`,platforms:{darwin:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:Ug,args:pg,open:async({command:e,path:t,location:n})=>{await qg(e,t,n)}},win32:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:Wg,args:pg}}};function Ug(){return K(`zed`)??hm([`/Applications/Zed.app/Contents/MacOS/zed`,`/Applications/Zed Preview.app/Contents/MacOS/zed`,`/Applications/Zed Nightly.app/Contents/MacOS/zed`])??gm(`Zed`,`zed`)}function Wg(){let e=K(`zed.exe`)??K(`zed`);return e?Rm(e):Lm([[`Zed`,`Zed.exe`]])}function Gg(){return _m(`Zed`)??hm([`/Applications/Zed.app`,`/Applications/Zed Preview.app`,`/Applications/Zed Nightly.app`])}function Kg(e){let t=e.indexOf(`.app/Contents/MacOS/`);return t===-1?null:e.slice(0,t+4)}async function qg(e,t,n){let r=pg(t,n),i=Kg(e)??Gg();if(i){if(await km(`open`,[`-a`,i,t]),!n)return;let e=K(`zed`);if(e)try{await km(e,r)}catch{}return}await km(e,r)}function linuxResolveAbsoluteCommand(e){let t=Rm(e);return t&&(0,o.existsSync)(t)?t:null}function linuxDesktopEntrySearchRoots(){let e=(0,r.homedir)();return[(0,i.join)(e,`.local`,`share`,`applications`),`/usr/share/applications`]}function linuxOpenTargetSearchRoots(){let e=(0,r.homedir)();return[(0,i.join)(e,`Applications`),(0,i.join)(e,`Downloads`),`/opt`]}function linuxResolveDesktopExec(e){let n;try{n=t.Mn(e)}catch{return null}let r=n.at(0);if(!r)return null;return linuxResolveAbsoluteCommand(r)??(()=>{let e=K(r);return e?Rm(e):null})()}function linuxFindDesktopEntryExec(e){let t=e.map(e=>e.toLowerCase());for(let e of linuxDesktopEntrySearchRoots()){let n;try{n=(0,o.readdirSync)(e)}catch{continue}for(let r of n){let a=r.toLowerCase();if(!a.endsWith(`.desktop`)||!t.some(e=>a.includes(e)))continue;let s=(0,i.join)(e,r),c=null;try{c=(0,o.readFileSync)(s,`utf8`)}catch{continue}let l=c.match(/^Exec=(.+)$/m)?.[1]?.trim();if(!l)continue;let u=linuxResolveDesktopExec(l.replace(/%.?/g,``).trim());if(u)return u}}return null}function linuxFindAppImage(e){let t=e.map(e=>e.toLowerCase());for(let e of linuxOpenTargetSearchRoots()){let n;try{n=(0,o.readdirSync)(e,{withFileTypes:!0})}catch{continue}for(let r of n){if(!r.isFile())continue;let n=r.name.toLowerCase();if(!n.endsWith(`.appimage`)||!t.some(e=>n.includes(e)))continue;let a=linuxResolveAbsoluteCommand((0,i.join)(e,r.name));if(a)return a}}return null}function linuxResolveEditorTarget(e,t=[],n=[]){for(let t of e){let e=K(t);if(e){let t=Rm(e);if(t)return t}}for(let e of t){let t=linuxResolveAbsoluteCommand(e);if(t)return t}let r=n.length>0?linuxFindDesktopEntryExec(n):null;return r??(n.length>0?linuxFindAppImage(n):null)}function linuxFileManagerDetect(){return K(`xdg-open`)??linuxResolveAbsoluteCommand(`/usr/bin/xdg-open`)}var linuxVscode={id:`vscode`,platforms:{linux:{label:`VS Code`,icon:`apps/vscode.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`code`],[`/usr/bin/code`,`/snap/bin/code`],[`visual studio code`,`code`]),args:rh,supportsSsh:!0}}},linuxVscodeInsiders={id:`vscodeInsiders`,platforms:{linux:{label:`VS Code Insiders`,icon:`apps/vscode-insiders.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`code-insiders`],[`/usr/bin/code-insiders`,`/snap/bin/code-insiders`],[`insiders`,`code-insiders`]),args:rh,supportsSsh:!0}}},linuxCursor={id:`cursor`,platforms:{linux:{label:`Cursor`,icon:`apps/cursor.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`cursor`],[`/usr/bin/cursor`,`/opt/Cursor/cursor`,`/opt/cursor/cursor`],[`cursor`]),args:rh,supportsSsh:!0}}},linuxWindsurf={id:`windsurf`,platforms:{linux:{label:`Windsurf`,icon:`apps/windsurf.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`windsurf`],[`/usr/bin/windsurf`,`/opt/Windsurf/windsurf`,`/opt/windsurf/windsurf`],[`windsurf`]),args:rh,supportsSsh:!0}}},linuxZed={id:`zed`,platforms:{linux:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`zed`],[`/usr/bin/zed`,`/opt/zed/zed`,`/opt/Zed/zed`],[`zed`]),args:pg}}},linuxFileManager={id:`fileManager`,platforms:{linux:{label:`File Manager`,icon:`apps/file-explorer.png`,kind:`fileManager`,detect:linuxFileManagerDetect,args:e=>[e],open:async({path:e})=>Ih(e)}}};var Jg=[Eg,Og,wg,kh,oh,linuxVscode,Nh,linuxVscodeInsiders,mg,linuxCursor,Hg,linuxZed,jg,linuxWindsurf,ih,Hh,_g,linuxFileManager,Ph,ch,zh,Dh,Ng,Wh,Rh,Ag,Lg,Xh,Zh,Qh,$h,eg,tg,ng,rg,bg],Yg=t.Pr(`open-in-targets`);',
+  },
+  {
+    target:
+      'var wk={id:`zed`,platforms:{darwin:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:Tk,args:YO,open:async({command:e,path:t,location:n})=>{await kk(e,t,n)}},win32:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:Ek,args:YO}}};function Tk(){return Ka(`zed`)??TD([`/Applications/Zed.app/Contents/MacOS/zed`,`/Applications/Zed Preview.app/Contents/MacOS/zed`,`/Applications/Zed Nightly.app/Contents/MacOS/zed`])??ED(`Zed`,`zed`)}function Ek(){let e=Ka(`zed.exe`)??Ka(`zed`);return e?ao(e):io([[`Zed`,`Zed.exe`]])}function Dk(){return DD(`Zed`)??TD([`/Applications/Zed.app`,`/Applications/Zed Preview.app`,`/Applications/Zed Nightly.app`])}function Ok(e){let t=e.indexOf(`.app/Contents/MacOS/`);return t===-1?null:e.slice(0,t+4)}async function kk(e,t,n){let r=YO(t,n),i=Ok(e)??Dk();if(i){if(await Xa(`open`,[`-a`,i,t]),!n)return;let e=Ka(`zed`);if(e)try{await Xa(e,r)}catch{}return}await Xa(e,r)}var Ak=[ck,uk,ok,dO,HD,hO,XO,wk,pk,BD,wO,$O,gO,WD,xO,lO,hk,EO,bO,fk,yk,MO,NO,PO,FO,IO,LO,RO,zO,nk],jk=t.Fr(`open-in-targets`);',
+    replacement:
+      'var wk={id:`zed`,platforms:{darwin:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:Tk,args:YO,open:async({command:e,path:t,location:n})=>{await kk(e,t,n)}},win32:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:Ek,args:YO}}};function Tk(){return Ka(`zed`)??TD([`/Applications/Zed.app/Contents/MacOS/zed`,`/Applications/Zed Preview.app/Contents/MacOS/zed`,`/Applications/Zed Nightly.app/Contents/MacOS/zed`])??ED(`Zed`,`zed`)}function Ek(){let e=Ka(`zed.exe`)??Ka(`zed`);return e?ao(e):io([[`Zed`,`Zed.exe`]])}function Dk(){return DD(`Zed`)??TD([`/Applications/Zed.app`,`/Applications/Zed Preview.app`,`/Applications/Zed Nightly.app`])}function Ok(e){let t=e.indexOf(`.app/Contents/MacOS/`);return t===-1?null:e.slice(0,t+4)}async function kk(e,t,n){let r=YO(t,n),i=Ok(e)??Dk();if(i){if(await Xa(`open`,[`-a`,i,t]),!n)return;let e=Ka(`zed`);if(e)try{await Xa(e,r)}catch{}return}await Xa(e,r)}function linuxResolveAbsoluteCommand(e){let t=ao(e);return t&&(0,c.existsSync)(t)?t:null}function linuxDesktopEntrySearchRoots(){let e=(0,a.homedir)();return[(0,o.join)(e,`.local`,`share`,`applications`),`/usr/share/applications`]}function linuxOpenTargetSearchRoots(){let e=(0,a.homedir)();return[(0,o.join)(e,`Applications`),(0,o.join)(e,`Downloads`),`/opt`]}function linuxResolveDesktopExec(e){let t=e.trim().match(/^"([^"]+)"|^\\x27([^\\x27]+)\\x27|^(\\S+)/),n=t?.[1]??t?.[2]??t?.[3];if(!n)return null;return linuxResolveAbsoluteCommand(n)??(()=>{let e=Ka(n);return e?ao(e):null})()}function linuxFindDesktopEntryExec(e){let t=e.map(e=>e.toLowerCase());for(let e of linuxDesktopEntrySearchRoots()){let n;try{n=(0,c.readdirSync)(e)}catch{continue}for(let r of n){let a=r.toLowerCase();if(!a.endsWith(`.desktop`)||!t.some(e=>a.includes(e)))continue;let s=(0,o.join)(e,r),l=null;try{l=(0,c.readFileSync)(s,`utf8`)}catch{continue}let u=l.match(/^Exec=(.+)$/m)?.[1]?.trim();if(!u)continue;let d=linuxResolveDesktopExec(u.replace(/%.?/g,``).trim());if(d)return d}}return null}function linuxFindAppImage(e){let t=e.map(e=>e.toLowerCase());for(let e of linuxOpenTargetSearchRoots()){let n;try{n=(0,c.readdirSync)(e,{withFileTypes:!0})}catch{continue}for(let r of n){if(!r.isFile())continue;let n=r.name.toLowerCase();if(!n.endsWith(`.appimage`)||!t.some(e=>n.includes(e)))continue;let a=linuxResolveAbsoluteCommand((0,o.join)(e,r.name));if(a)return a}}return null}function linuxResolveEditorTarget(e,t=[],n=[]){for(let t of e){let e=Ka(t);if(e){let t=ao(e);if(t)return t}}for(let e of t){let t=linuxResolveAbsoluteCommand(e);if(t)return t}let r=n.length>0?linuxFindDesktopEntryExec(n):null;return r??(n.length>0?linuxFindAppImage(n):null)}function linuxFileManagerDetect(){return Ka(`xdg-open`)??linuxResolveAbsoluteCommand(`/usr/bin/xdg-open`)}var linuxVscode={id:`vscode`,platforms:{linux:{label:`VS Code`,icon:`apps/vscode.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`code`],[`/usr/bin/code`,`/snap/bin/code`],[`visual studio code`,`code`]),args:YO,supportsSsh:!0}}},linuxVscodeInsiders={id:`vscodeInsiders`,platforms:{linux:{label:`VS Code Insiders`,icon:`apps/vscode-insiders.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`code-insiders`],[`/usr/bin/code-insiders`,`/snap/bin/code-insiders`],[`insiders`,`code-insiders`]),args:YO,supportsSsh:!0}}},linuxCursor={id:`cursor`,platforms:{linux:{label:`Cursor`,icon:`apps/cursor.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`cursor`],[`/usr/bin/cursor`,`/opt/Cursor/cursor`,`/opt/cursor/cursor`],[`cursor`]),args:YO,supportsSsh:!0}}},linuxWindsurf={id:`windsurf`,platforms:{linux:{label:`Windsurf`,icon:`apps/windsurf.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`windsurf`],[`/usr/bin/windsurf`,`/opt/Windsurf/windsurf`,`/opt/windsurf/windsurf`],[`windsurf`]),args:YO,supportsSsh:!0}}},linuxZed={id:`zed`,platforms:{linux:{label:`Zed`,icon:`apps/zed.png`,kind:`editor`,detect:()=>linuxResolveEditorTarget([`zed`],[`/usr/bin/zed`,`/opt/zed/zed`,`/opt/Zed/zed`],[`zed`]),args:YO}}},linuxFileManager={id:`fileManager`,platforms:{linux:{label:`File Manager`,icon:`apps/file-explorer.png`,kind:`fileManager`,detect:linuxFileManagerDetect,args:e=>[e],open:async({path:e})=>tk(e)}}};var Ak=[ck,linuxVscode,uk,linuxVscodeInsiders,ok,dO,HD,hO,XO,linuxCursor,wk,linuxZed,pk,linuxWindsurf,BD,wO,$O,linuxFileManager,gO,WD,xO,lO,hk,EO,bO,fk,yk,MO,NO,PO,FO,IO,LO,RO,zO,nk],jk=t.Fr(`open-in-targets`);',
+  },
+  {
+    target:
+      'var Wk=[Tk,Dk,Ck,OO,aO,MO,pk,Vk,Ak,rO,VO,gk,NO,sO,RO,EO,Mk,UO,LO,kk,Ik,YO,XO,ZO,QO,$O,ek,tk,nk,yk],Gk=n.Rr(`open-in-targets`);',
+    replacement:
+      'function linuxResolveAbsoluteCommand(e){let t=Do(e);return t&&(0,l.existsSync)(t)?t:null}function linuxDesktopEntrySearchRoots(){let e=(0,o.homedir)();return[(0,s.join)(e,`.local`,`share`,`applications`),`/usr/share/applications`]}function linuxOpenTargetSearchRoots(){let e=(0,o.homedir)();return[(0,s.join)(e,`Applications`),(0,s.join)(e,`Downloads`),`/opt`]}function linuxResolveDesktopExec(e){let t;try{t=n.Mn(e)}catch{return null}let r=t.at(0);if(!r)return null;return linuxResolveAbsoluteCommand(r)??(()=>{let e=mo(r);return e?Do(e):null})()}function linuxFindDesktopEntryExec(e){let t=e.map(e=>e.toLowerCase());for(let e of linuxDesktopEntrySearchRoots()){let n;try{n=(0,l.readdirSync)(e)}catch{continue}for(let r of n){let i=r.toLowerCase();if(!i.endsWith(`.desktop`)||!t.some(e=>i.includes(e)))continue;let a=(0,s.join)(e,r),o=null;try{o=(0,l.readFileSync)(a,`utf8`)}catch{continue}let c=o.match(/^Exec=(.+)$/m)?.[1]?.trim();if(!c)continue;let u=linuxResolveDesktopExec(c.replace(/%.?/g,``).trim());if(u)return u}}return null}function linuxFindAppImage(e){let t=e.map(e=>e.toLowerCase());for(let e of linuxOpenTargetSearchRoots()){let n;try{n=(0,l.readdirSync)(e,{withFileTypes:!0})}catch{continue}for(let r of n){if(!r.isFile())continue;let n=r.name.toLowerCase();if(!n.endsWith(`.appimage`)||!t.some(e=>n.includes(e)))continue;let i=linuxResolveAbsoluteCommand((0,s.join)(e,r.name));if(i)return i}}return null}function linuxResolveEditorTarget(e,t=[],r=[]){for(let t of e){let e=mo(t);if(e){let t=Do(e);if(t)return t}}for(let e of t){let t=linuxResolveAbsoluteCommand(e);if(t)return t}let i=r.length>0?linuxFindDesktopEntryExec(r):null;return i??(r.length>0?linuxFindAppImage(r):null)}function linuxFileManagerDetect(){return mo(`xdg-open`)??linuxResolveAbsoluteCommand(`/usr/bin/xdg-open`)}var linuxVscode=eO({id:`vscode`,label:`VS Code`,icon:`apps/vscode.png`,kind:`editor`,linux:{detect:()=>linuxResolveEditorTarget([`code`],[`/usr/bin/code`,`/snap/bin/code`],[`visual studio code`,`code`]),args:nO,supportsSsh:!0}}),linuxVscodeInsiders=eO({id:`vscodeInsiders`,label:`VS Code Insiders`,icon:`apps/vscode-insiders.png`,kind:`editor`,linux:{detect:()=>linuxResolveEditorTarget([`code-insiders`],[`/usr/bin/code-insiders`,`/snap/bin/code-insiders`],[`insiders`,`code-insiders`]),args:nO,supportsSsh:!0}}),linuxCursor=eO({id:`cursor`,label:`Cursor`,icon:`apps/cursor.png`,kind:`editor`,linux:{detect:()=>linuxResolveEditorTarget([`cursor`],[`/usr/bin/cursor`,`/opt/Cursor/cursor`,`/opt/cursor/cursor`],[`cursor`]),args:kO,supportsSsh:!0}}),linuxWindsurf=eO({id:`windsurf`,label:`Windsurf`,icon:`apps/windsurf.png`,kind:`editor`,linux:{detect:()=>linuxResolveEditorTarget([`windsurf`],[`/usr/bin/windsurf`,`/opt/Windsurf/windsurf`,`/opt/windsurf/windsurf`],[`windsurf`]),args:nO,supportsSsh:!0}}),linuxZed=eO({id:`zed`,label:`Zed`,icon:`apps/zed.png`,kind:`editor`,linux:{detect:()=>linuxResolveEditorTarget([`zed`],[`/usr/bin/zed`,`/opt/zed/zed`,`/opt/Zed/zed`],[`zed`]),args:fk}}),linuxFileManager=eO({id:`fileManager`,label:`File Manager`,icon:`apps/file-explorer.png`,kind:`fileManager`,linux:{detect:linuxFileManagerDetect,args:e=>[e],open:async({path:e})=>FO(e)}});var Wk=[linuxVscode,Tk,linuxVscodeInsiders,Dk,Ck,linuxCursor,OO,aO,MO,pk,linuxZed,Vk,linuxWindsurf,Ak,rO,VO,gk,linuxFileManager,NO,sO,RO,EO,Mk,UO,LO,kk,Ik,YO,XO,ZO,QO,$O,ek,tk,nk,yk],Gk=n.Rr(`open-in-targets`);',
   },
 ];
 const mainLinuxOpenTargetsPatchMarker = 'function linuxResolveEditorTarget(';
@@ -1157,6 +1707,80 @@ function copyOptional(sourcePath, destinationPath) {
   fs.chmodSync(destinationPath, fs.statSync(sourcePath).mode);
 }
 
+function describeNativeModuleFormat(filePath) {
+  const header = fs.readFileSync(filePath).subarray(0, 4);
+  if (header.length >= 4 && header[0] === 0x7f && header[1] === 0x45 && header[2] === 0x4c && header[3] === 0x46) {
+    return 'elf';
+  }
+  if (
+    header.length >= 4 &&
+    ((header[0] === 0xcf && header[1] === 0xfa && header[2] === 0xed && header[3] === 0xfe) ||
+      (header[0] === 0xca && header[1] === 0xfe && header[2] === 0xba && header[3] === 0xbe))
+  ) {
+    return 'macho';
+  }
+  if (header.length >= 2 && header[0] === 0x4d && header[1] === 0x5a) {
+    return 'pe';
+  }
+  return `unknown:${header.toString('hex')}`;
+}
+
+function normalizeVersionForAbi(version) {
+  return version.replace(/^[^\d]*/, '').trim();
+}
+
+export function resolveElectronAbi(version) {
+  const normalized = normalizeVersionForAbi(version);
+  try {
+    return nodeAbi.getAbi(normalized, 'electron');
+  } catch (error) {
+    const major = normalized.split('.')[0];
+    if (major === '41') {
+      return '145';
+    }
+    if (major === '42') {
+      return '146';
+    }
+    throw error;
+  }
+}
+
+function getPackageElectronAbi() {
+  const packageJson = JSON.parse(fs.readFileSync(path.join(desktopRoot, 'package.json'), 'utf8'));
+  const electronVersion = packageJson.devDependencies?.electron;
+  if (!electronVersion) {
+    throw new Error('desktop/package.json is missing devDependencies.electron');
+  }
+  return resolveElectronAbi(electronVersion);
+}
+
+function detectNativeModuleAbi(filePath) {
+  const match = fs.readFileSync(filePath).toString('latin1').match(/node_register_module_v(\d+)/);
+  return match?.[1] ?? null;
+}
+
+export function assertLinuxNativeModule(filePath, label = 'Linux native module', options = {}) {
+  assertExists(filePath, label);
+  const format = describeNativeModuleFormat(filePath);
+  if (format !== 'elf') {
+    throw new Error(`${label} must be an ELF shared object for Linux: ${filePath} (${format})`);
+  }
+  const abi = detectNativeModuleAbi(filePath);
+  const expectedAbi = options.expectedElectronAbi ?? null;
+  if (expectedAbi && abi && abi !== String(expectedAbi)) {
+    throw new Error(
+      `${label} must target Electron ABI ${expectedAbi}: ${filePath} has ABI ${abi}`,
+    );
+  }
+  return {
+    abi,
+    expectedAbi,
+    filePath,
+    format,
+    sha256: sha256(filePath),
+  };
+}
+
 function listLinuxNodePtyPrebuilds(sourceNodeModulesRoot) {
   const nodePtyBinRoot = path.join(sourceNodeModulesRoot, 'node-pty', 'bin');
   if (!fs.existsSync(nodePtyBinRoot)) {
@@ -1275,15 +1899,21 @@ function findOptionalExtractedWebviewAsset(extractedAppRoot, prefix, extension =
 }
 
 function findOptionalExtractedWebviewAssetContaining(extractedAppRoot, prefixes, needles) {
-  for (const prefix of prefixes) {
-    const filePath = findOptionalExtractedWebviewAsset(extractedAppRoot, prefix);
-    if (filePath == null) {
-      continue;
-    }
+  const assetsRoot = path.join(extractedAppRoot, 'webview', 'assets');
+  assertExists(assetsRoot, 'Extracted codex webview assets root');
 
-    const source = fs.readFileSync(filePath, 'utf8');
-    if (needles.every((needle) => source.includes(needle))) {
-      return filePath;
+  for (const prefix of prefixes) {
+    const matches = fs
+      .readdirSync(assetsRoot)
+      .filter((entry) => entry.startsWith(prefix) && entry.endsWith('.js'))
+      .sort();
+
+    for (const match of matches) {
+      const filePath = path.join(assetsRoot, match);
+      const source = fs.readFileSync(filePath, 'utf8');
+      if (needles.every((needle) => source.includes(needle))) {
+        return filePath;
+      }
     }
   }
 
@@ -1316,16 +1946,35 @@ function selectBrowserPaneAvailabilityPatches(source, sourcePath) {
 
 function patchCodexPreload(extractedAppRoot) {
   const preloadPath = path.join(extractedAppRoot, '.vite', 'build', 'preload.js');
+  const preloadSource = fs.readFileSync(preloadPath, 'utf8');
+  const selectedPreloadPatchPattern = preloadThrowingRetryPatchPattern.test(preloadSource)
+    ? preloadThrowingRetryPatchPattern
+    : preloadPatchPattern;
+  const vscodeApiBridgePath = findOptionalExtractedWebviewAssetContaining(
+    extractedAppRoot,
+    ['vscode-api-'],
+    ['sendMessageFromView', 'codex-message-from-view'],
+  );
   return summarizePatchResults(
     applyPatchesToFile(preloadPath, [
       {
         type: 'regex',
-        pattern: preloadPatchPattern,
+        pattern: selectedPreloadPatchPattern,
         replacement: preloadPatchReplacement,
         marker: preloadPatchMarker,
         label: 'preload ipc retry guard',
       },
-    ]),
+    ]).concat(
+      vscodeApiBridgePath
+        ? applyPatchesToFile(vscodeApiBridgePath, [
+            {
+              label: 'webview bridge catches sync dispatch failures',
+              alternatives: webviewBridgePostMessagePatchAlternatives,
+              marker: webviewBridgePostMessagePatchMarker,
+            },
+          ])
+        : [],
+    ),
   );
 }
 
@@ -1569,8 +2218,7 @@ function patchCodexAvatarOverlayRenderer(extractedAppRoot) {
       },
       {
         label: 'avatar overlay activity tray uses larger default layout',
-        target: avatarOverlayLargeActivityTrayLayoutPatchTarget,
-        replacement: avatarOverlayLargeActivityTrayLayoutPatchReplacement,
+        alternatives: avatarOverlayLargeActivityTrayLayoutPatchAlternatives,
         marker: avatarOverlayLargeActivityTrayLayoutPatchMarker,
       },
       {
@@ -1581,20 +2229,17 @@ function patchCodexAvatarOverlayRenderer(extractedAppRoot) {
       },
       {
         label: 'avatar overlay activity tray wraps compact messages',
-        target: avatarOverlayLargeActivityTrayWrapPatchTarget,
-        replacement: avatarOverlayLargeActivityTrayWrapPatchReplacement,
+        alternatives: avatarOverlayLargeActivityTrayWrapPatchAlternatives,
         marker: avatarOverlayLargeActivityTrayWrapPatchMarker,
       },
       {
         label: 'avatar overlay compact activity body can show more lines',
-        target: avatarOverlayReadableActivityBodyHeightPatchTarget,
-        replacement: avatarOverlayReadableActivityBodyHeightPatchReplacement,
+        alternatives: avatarOverlayReadableActivityBodyHeightPatchAlternatives,
         marker: avatarOverlayReadableActivityBodyHeightPatchMarker,
       },
       {
         label: 'avatar overlay activity body measurement matches larger padding',
-        target: avatarOverlayReadableActivityBodyMeasurementPatchTarget,
-        replacement: avatarOverlayReadableActivityBodyMeasurementPatchReplacement,
+        alternatives: avatarOverlayReadableActivityBodyMeasurementPatchAlternatives,
         marker: avatarOverlayReadableActivityBodyMeasurementPatchMarker,
       },
     ]),
@@ -1611,26 +2256,57 @@ function patchCodexAuthWebviewBundles(extractedAppRoot) {
     'remote-connections-settings-',
   );
   const pluginsPagePath = findExtractedWebviewAsset(extractedAppRoot, 'plugins-page-');
-  const pluginsCardsPath = findExtractedWebviewAsset(
-    extractedAppRoot,
-    'plugins-cards-grid-',
-  );
   const pluginInstallFlowPath =
     findOptionalExtractedWebviewAsset(extractedAppRoot, 'use-plugin-install-flow-') ??
     pluginsPagePath;
   const appShellPath =
     findOptionalExtractedWebviewAsset(extractedAppRoot, 'app-shell-') ?? pluginsPagePath;
+  const statsigBootstrapBundlePath = findOptionalExtractedWebviewAssetContaining(
+    extractedAppRoot,
+    ['app-main-', 'index-'],
+    ['Timed out while fetching post-login Statsig bootstrap', 'JA.parse(JSON.parse(l))'],
+  );
   const undoBundlePath =
-    findOptionalExtractedWebviewAssetContaining(extractedAppRoot, ['index-', 'composer-'], [
-      'patchBatches',
-      'unifiedDiff',
-    ]) ?? indexBundlePath;
+    findOptionalExtractedWebviewAssetContaining(
+      extractedAppRoot,
+      ['index-', 'composer-', 'local-conversation-thread-'],
+      ['patchBatches', 'unifiedDiff'],
+    ) ?? indexBundlePath;
   const composerBundlePath =
     findOptionalExtractedWebviewAssetContaining(extractedAppRoot, ['composer-'], [
       'composer.slashCommands.noResults',
       'requiresEmptyComposer',
     ]) ?? indexBundlePath;
+  const nativeGoalsBundlePath =
+    findOptionalExtractedWebviewAssetContaining(extractedAppRoot, ['composer-'], [
+      'set-thread-goal',
+    ]) ?? composerBundlePath;
   const loginBundleSource = fs.readFileSync(indexBundlePath, 'utf8');
+  const composerBundleSource = fs.readFileSync(nativeGoalsBundlePath, 'utf8');
+  const hasNativeThreadGoals = composerBundleSource.includes('set-thread-goal');
+  const syntheticGoalsFeaturePatches = hasNativeThreadGoals
+    ? []
+    : [
+        {
+          label: 'renderer forwards goals feature overrides',
+          alternatives: rendererGoalsDefaultFeatureOverridePatchAlternatives,
+          marker: rendererGoalsDefaultFeatureOverridePatchMarker,
+        },
+        {
+          label: 'renderer advertises goals desktop feature',
+          alternatives: rendererDesktopGoalsFeaturePatchAlternatives,
+          marker: rendererDesktopGoalsFeaturePatchMarker,
+        },
+      ];
+  const syntheticGoalsComposerPatches = hasNativeThreadGoals
+    ? []
+    : [
+        {
+          label: 'composer shows goals slash command',
+          alternatives: composerGoalsSlashCommandPatchAlternatives,
+          marker: composerGoalsSlashCommandPatchMarker,
+        },
+      ];
   const browserPaneAvailabilityPatches = selectBrowserPaneAvailabilityPatches(
     loginBundleSource,
     indexBundlePath,
@@ -1643,6 +2319,10 @@ function patchCodexAuthWebviewBundles(extractedAppRoot) {
           label: 'chatgpt login requests native external browser',
           alternatives: webviewChatGptLoginPatchAlternatives,
         },
+        {
+          label: 'chatgpt device code requests native external browser',
+          alternatives: webviewChatGptDeviceCodePatchAlternatives,
+        },
       ]).concat(
       applyPatchesToFile(indexBundlePath, [
         ...browserPaneAvailabilityPatches.map((patch, index) => ({
@@ -1650,16 +2330,7 @@ function patchCodexAuthWebviewBundles(extractedAppRoot) {
           target: patch.target,
           replacement: patch.replacement,
         })),
-        {
-          label: 'renderer forwards goals feature overrides',
-          alternatives: rendererGoalsDefaultFeatureOverridePatchAlternatives,
-          marker: rendererGoalsDefaultFeatureOverridePatchMarker,
-        },
-        {
-          label: 'renderer advertises goals desktop feature',
-          alternatives: rendererDesktopGoalsFeaturePatchAlternatives,
-          marker: rendererDesktopGoalsFeaturePatchMarker,
-        },
+        ...syntheticGoalsFeaturePatches,
         ]),
       ).concat(
         applyPatchesToFile(undoBundlePath, [
@@ -1669,13 +2340,25 @@ function patchCodexAuthWebviewBundles(extractedAppRoot) {
         },
         ]),
       ).concat(
-        applyPatchesToFile(composerBundlePath, [
-        {
-          label: 'composer shows goals slash command',
-          alternatives: composerGoalsSlashCommandPatchAlternatives,
-          marker: composerGoalsSlashCommandPatchMarker,
-        },
-        ]),
+        syntheticGoalsComposerPatches.length > 0
+          ? applyPatchesToFile(composerBundlePath, syntheticGoalsComposerPatches)
+          : [],
+      ).concat(
+        statsigBootstrapBundlePath
+          ? applyPatchesToFile(statsigBootstrapBundlePath, [
+              {
+                label: 'post-login statsig bootstrap drops unsupported custom values',
+                target: statsigBootstrapParsePatchTarget,
+                replacement: statsigBootstrapParsePatchReplacement,
+                marker: statsigBootstrapParsePatchMarker,
+              },
+              {
+                label: 'post-login statsig bootstrap drops null custom values',
+                target: statsigBootstrapNullSafePatchTarget,
+                replacement: statsigBootstrapNullSafePatchReplacement,
+              },
+            ])
+          : [],
       ).concat(
         applyPatchesToFile(settingsPagePath, [
         {
@@ -1744,6 +2427,32 @@ function patchCodexAuthWebviewBundles(extractedAppRoot) {
   };
 }
 
+function patchCodexRendererStabilityBundles(extractedAppRoot) {
+  const reviewFileSourceTabPath = findOptionalExtractedWebviewAsset(
+    extractedAppRoot,
+    'review-file-source-tab-',
+  );
+
+  return summarizePatchResults(
+    reviewFileSourceTabPath
+      ? applyPatchesToFile(reviewFileSourceTabPath, [
+        {
+          label: 'review file source tab tolerates missing hook deps',
+          target: rendererHookDepsNullSafePatchTarget,
+          replacement: rendererHookDepsNullSafePatchReplacement,
+          marker: rendererHookDepsNullSafePatchMarker,
+        },
+        {
+          label: 'review file source tab tolerates restored sync external store hook queue',
+          target: rendererUseSyncExternalStoreNullQueuePatchTarget,
+          replacement: rendererUseSyncExternalStoreNullQueuePatchReplacement,
+          marker: rendererUseSyncExternalStoreNullQueuePatchMarker,
+        },
+      ])
+      : [],
+  );
+}
+
 function patchCodexModelSettingsBundle(extractedAppRoot) {
   const modelSettingsPath = findExtractedWebviewAsset(extractedAppRoot, 'use-model-settings-');
   const modelSettingsSource = fs.readFileSync(modelSettingsPath, 'utf8');
@@ -1759,9 +2468,15 @@ function patchCodexModelSettingsBundle(extractedAppRoot) {
     modelSettingsPersistPatchedTarget,
     modelSettingsPersistNewBundleTarget,
     modelSettingsPersistCurrentBundleTarget,
+    modelSettingsPersistMay2026BundleTarget,
+    modelSettingsPersistJune2026BundleTarget,
+    modelSettingsPersistJune2026DmgBundleTarget,
     modelSettingsPersistPatchReplacement,
     modelSettingsPersistNewBundleReplacement,
     modelSettingsPersistCurrentBundleReplacement,
+    modelSettingsPersistMay2026BundleReplacement,
+    modelSettingsPersistJune2026BundleReplacement,
+    modelSettingsPersistJune2026DmgBundleReplacement,
   ].some((snippet) => modelSettingsSource.includes(snippet));
   const hasModelSettingsCurrentBundleConfigPathShape = [
     modelSettingsCurrentBundleConfigPathTarget,
@@ -1803,6 +2518,18 @@ function patchCodexModelSettingsBundle(extractedAppRoot) {
                     target: modelSettingsPersistCurrentBundleTarget,
                     replacement: modelSettingsPersistCurrentBundleReplacement,
                   },
+                  {
+                    target: modelSettingsPersistMay2026BundleTarget,
+                    replacement: modelSettingsPersistMay2026BundleReplacement,
+                  },
+                  {
+                    target: modelSettingsPersistJune2026BundleTarget,
+                    replacement: modelSettingsPersistJune2026BundleReplacement,
+                  },
+                  {
+                    target: modelSettingsPersistJune2026DmgBundleTarget,
+                    replacement: modelSettingsPersistJune2026DmgBundleReplacement,
+                  },
                 ],
                 marker: modelSettingsPersistPatchMarker,
               },
@@ -1820,6 +2547,98 @@ function patchCodexModelSettingsBundle(extractedAppRoot) {
             ]
           : []
       ),
+      {
+        label: 'model settings expose provider metadata',
+        alternatives: modelSettingsProviderMetadataPatchAlternatives,
+        marker: modelSettingsProviderMetadataPatchMarker,
+      },
+      {
+        label: 'model settings accepts provider argument',
+        alternatives: modelSettingsProviderSetterSignaturePatchAlternatives,
+        marker: modelSettingsProviderSetterSignaturePatchMarker,
+      },
+      {
+        label: 'model settings preserves provider metadata in conversations',
+        alternatives: modelSettingsConversationProviderMetadataPatchAlternatives,
+        marker: modelSettingsConversationProviderMetadataPatchMarker,
+      },
+    ]),
+  );
+}
+
+function patchCodexProviderSwitcherBundle(extractedAppRoot) {
+  const composerPath =
+    findOptionalExtractedWebviewAssetContaining(extractedAppRoot, ['composer-'], [
+      'composer.intelligenceDropdown',
+    ]) ?? findExtractedWebviewAsset(extractedAppRoot, 'composer-');
+  const composerSource = fs.readFileSync(composerPath, 'utf8');
+  composerRemoveGlmInjectionPatchPattern.lastIndex = 0;
+  const hasGlmRelayInjection =
+    composerRemoveGlmInjectionPatchPattern.test(composerSource) ||
+    composerSource.includes(composerRemoveGlmInjectionPatchMarker);
+  composerRemoveGlmInjectionPatchPattern.lastIndex = 0;
+  const hasOldProviderSwitcherShape = composerSource.includes(composerCacheSizePatchTarget);
+  const hasJune2026ProviderSwitcherShape = composerSource.includes(
+    composerProviderSwitcherJune2026FunctionPatchTarget,
+  );
+  const providerSwitcherPatches = hasOldProviderSwitcherShape
+    ? [
+        {
+          label: 'composer model provider switcher cache size',
+          target: composerCacheSizePatchTarget,
+          replacement: composerCacheSizePatchReplacement,
+        },
+        {
+          label: 'composer model provider switcher menu item',
+          target: composerProviderSwitcherInsertTarget,
+          replacement: composerProviderSwitcherInsertReplacement,
+          marker: composerProviderSwitcherPatchMarker,
+        },
+        {
+          label: 'composer model provider switcher menu render',
+          target: composerProviderSwitcherReturnTarget,
+          replacement: composerProviderSwitcherReturnReplacement,
+          marker: composerProviderSwitcherPatchMarker,
+        },
+        {
+          label: 'composer model provider switcher helpers',
+          target: composerProviderSwitcherFunctionPatchTarget,
+          replacement: composerProviderSwitcherFunctionPatchReplacement,
+          marker: composerProviderSwitcherFunctionPatchMarker,
+        },
+      ]
+    : hasJune2026ProviderSwitcherShape
+      ? [
+          {
+            label: 'composer model provider switcher helpers',
+            target: composerProviderSwitcherJune2026FunctionPatchTarget,
+            replacement: composerProviderSwitcherJune2026FunctionPatchReplacement,
+            marker: composerProviderSwitcherFunctionPatchMarker,
+          },
+          {
+            label: 'composer model provider switcher menu render',
+            target: composerProviderSwitcherJune2026ReturnPatchTarget,
+            replacement: composerProviderSwitcherJune2026ReturnPatchReplacement,
+            marker: composerProviderSwitcherJune2026PatchMarker,
+          },
+        ]
+      : [];
+
+  return summarizePatchResults(
+    applyPatchesToFile(composerPath, [
+      ...(
+        hasGlmRelayInjection
+          ? [
+              {
+                label: 'remove GLM relay from OpenAI model list',
+                type: 'regex',
+                pattern: composerRemoveGlmInjectionPatchPattern,
+                replacement: composerRemoveGlmInjectionPatchReplacement,
+              },
+            ]
+          : []
+      ),
+      ...providerSwitcherPatches,
     ]),
   );
 }
@@ -1892,7 +2711,9 @@ export function patchExtractedCodexApp(extractedAppRoot) {
     startupShell: patchCodexStartupShell(extractedAppRoot),
     avatarOverlayRenderer: patchCodexAvatarOverlayRenderer(extractedAppRoot),
     authWebview: patchCodexAuthWebviewBundles(extractedAppRoot),
+    rendererStability: patchCodexRendererStabilityBundles(extractedAppRoot),
     modelSettings: patchCodexModelSettingsBundle(extractedAppRoot),
+    providerSwitcher: patchCodexProviderSwitcherBundle(extractedAppRoot),
   };
 }
 
@@ -1929,6 +2750,7 @@ export function normalizeNativeModules(extractedAppRoot, options = {}) {
     options.preferredSourceRoots ??
       (options.sourceNodeModulesRoot ? [options.sourceNodeModulesRoot] : []),
   );
+  const expectedElectronAbi = options.expectedElectronAbi ?? getPackageElectronAbi();
   const relativeFiles = [
     {
       relativePath: path.join(
@@ -1964,13 +2786,20 @@ export function normalizeNativeModules(extractedAppRoot, options = {}) {
     }
 
     const destinationPath = path.join(extractedAppRoot, 'node_modules', relativePath);
+    assertLinuxNativeModule(fromPath, `Linux native module "${relativePath}"`, {
+      expectedElectronAbi,
+    });
     fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
     fs.copyFileSync(fromPath, destinationPath);
     fs.chmodSync(destinationPath, fs.statSync(fromPath).mode);
+    assertLinuxNativeModule(destinationPath, `Copied Linux native module "${relativePath}"`, {
+      expectedElectronAbi,
+    });
     copiedFiles.push(relativePath.split(path.sep).join('/'));
   }
 
   return {
+    expectedElectronAbi,
     sourceNodeModulesRoot,
     copiedFiles,
   };
@@ -2060,8 +2889,8 @@ export async function assembleCodexRuntime({ outputRoot }) {
     preserveTimestamps: true,
   });
   const patchSummary = patchExtractedCodexApp(extractedAppRoot);
-  const nativeModuleSummary = normalizeNativeModules(extractedAppRoot);
   const runtimeDependencySummary = normalizeRuntimeDependencies(extractedAppRoot);
+  const nativeModuleSummary = normalizeNativeModules(extractedAppRoot);
   await asar.createPackageWithOptions(extractedAppRoot, path.join(resourcesRoot, 'app.asar'), {
     unpack: '*.node',
   });

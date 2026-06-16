@@ -167,7 +167,7 @@ describe('Codex package staging RED contract', () => {
 
     expect(workflowSource).not.toContain('lfs: true');
     expect(workflowSource).toContain('Hydrate Linux codex helpers');
-    expect(workflowSource).toContain('@openai/codex@0.133.0');
+    expect(workflowSource).toContain('@openai/codex@0.139.0');
     expect(workflowSource).toContain('codex-path/rg');
     expect(workflowSource).not.toContain("-path '*/bin/rg'");
     expect(workflowSource).toContain("grep -aq 'dotslash'");
@@ -181,7 +181,7 @@ describe('Codex package staging RED contract', () => {
     expect(workflowSource).toContain('find out/Codex-linux-x64 -type d -exec chmod 0755 {} +');
     expect(workflowSource).toContain('build-linux-arm64-deb');
     expect(workflowSource).toContain('runs-on: ubuntu-22.04-arm');
-    expect(workflowSource).toContain('--os=linux --cpu=arm64 @openai/codex@0.133.0');
+    expect(workflowSource).toContain('--os=linux --cpu=arm64 @openai/codex@0.139.0');
     expect(workflowSource).toContain('desktop/resources/bin/linux-arm64/codex');
     expect(workflowSource).toContain('desktop/resources/bin/linux-arm64/rg');
     expect(workflowSource).toContain('desktop/resources/bin/linux-arm64/git');
